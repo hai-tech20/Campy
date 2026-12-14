@@ -38,6 +38,9 @@ dependencies:
   supabase_flutter: ^2.18.5
   image_picker: ^1.2.3
   image: ^4.13.1
+  shared_preferences: ^2.3.3
+  flutter_map: ^8.2.2
+  latlong2: ^0.9.1
 
 dev_dependencies:
   flutter_test:

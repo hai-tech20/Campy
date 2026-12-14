@@ -3,8 +3,16 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
+import 'package:image_picker/image_picker.dart';
+import 'package:latlong2/latlong.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
+import 'pages/register_page.dart';
+import 'services/places_service.dart';
+import 'services/storage_service.dart';
+import 'widgets/place_picker_page.dart';
+import 'widgets/place_suggestion_field.dart';
 import 'widgets/university_logo.dart';
 import 'widgets/university_picker.dart';
 
@@ -79,14 +87,37 @@ class CampyApplication extends StatefulWidget {
 }
 
 class _CampyApplicationState extends State<CampyApplication> {
-  ThemeMode _themeMode = ThemeMode.light;
+  static const _themePrefKey = 'campy_theme_mode';
+  ThemeMode _themeMode = ThemeMode.system;
 
-  void _toggleTheme() {
-    setState(() {
-      _themeMode = _themeMode == ThemeMode.light
-          ? ThemeMode.dark
-          : ThemeMode.light;
-    });
+  @override
+  void initState() {
+    super.initState();
+    unawaited(_restoreThemeMode());
+  }
+
+  Future<void> _restoreThemeMode() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final stored = prefs.getString(_themePrefKey);
+      final mode = ThemeMode.values.firstWhere(
+        (value) => value.name == stored,
+        orElse: () => ThemeMode.system,
+      );
+      if (mounted) setState(() => _themeMode = mode);
+    } catch (_) {
+      // Fall back to the system default.
+    }
+  }
+
+  Future<void> _setThemeMode(ThemeMode mode) async {
+    setState(() => _themeMode = mode);
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(_themePrefKey, mode.name);
+    } catch (_) {
+      // Persisting the preference is best-effort.
+    }
   }
 
   @override
@@ -96,7 +127,11 @@ class _CampyApplicationState extends State<CampyApplication> {
     theme: _campyTheme(Brightness.light),
     darkTheme: _campyTheme(Brightness.dark),
     themeMode: _themeMode,
-    home: CampyHome(onToggleTheme: _toggleTheme, client: widget.client),
+    home: CampyHome(
+      themeMode: _themeMode,
+      onThemeModeChanged: _setThemeMode,
+      client: widget.client,
+    ),
   );
 }
 
@@ -110,6 +145,10 @@ class _Listing {
     required this.quantityAvailable,
     required this.location,
     required this.condition,
+    this.photoUrls = const [],
+    this.placeName,
+    this.placePosition,
+    this.placeNote,
   });
 
   final String id;
@@ -120,16 +159,39 @@ class _Listing {
   final int quantityAvailable;
   final String location;
   final String condition;
+  final List<String> photoUrls;
+  final String? placeName;
+  final String? placePosition;
+  final String? placeNote;
 
   String get priceLabel => isFree || priceUgx == 0
       ? 'Free'
       : 'UGX ${_formatUgx(priceUgx)}';
+
+  /// Meetup line shown on cards: the saved place, its position chip and the
+  /// short note. Falls back to the free-text pickup location.
+  String get meetupLabel {
+    final name = (placeName ?? location).trim();
+    final parts = <String>[
+      if (name.isNotEmpty) name,
+      if (placePosition != null && placePosition != 'at')
+        placePositionLabel(placePosition!),
+      if (placeNote != null && placeNote!.trim().isNotEmpty) placeNote!.trim(),
+    ];
+    return parts.isEmpty ? 'Campus pickup' : parts.join(' · ');
+  }
 }
 
 String _formatUgx(int value) => value.toString().replaceAllMapped(
   RegExp(r'\B(?=(\d{3})+(?!\d))'),
   (_) => ',',
 );
+
+String _themeModeLabel(ThemeMode mode) => switch (mode) {
+  ThemeMode.system => 'System default',
+  ThemeMode.light => 'Light',
+  ThemeMode.dark => 'Dark',
+};
 
 class _WantedPost {
   const _WantedPost({
@@ -144,9 +206,15 @@ class _WantedPost {
 }
 
 class CampyHome extends StatefulWidget {
-  const CampyHome({super.key, required this.onToggleTheme, this.client});
+  const CampyHome({
+    super.key,
+    required this.themeMode,
+    required this.onThemeModeChanged,
+    this.client,
+  });
 
-  final VoidCallback onToggleTheme;
+  final ThemeMode themeMode;
+  final ValueChanged<ThemeMode> onThemeModeChanged;
   final SupabaseClient? client;
 
   @override
@@ -169,6 +237,26 @@ class _CampyHomeState extends State<CampyHome> {
   StreamSubscription<AuthState>? _authSubscription;
   StreamSubscription<List<Map<String, dynamic>>>? _notificationSubscription;
 
+  late final PlacesService _places = PlacesService(client: widget.client);
+  String? _myUniversityId;
+  String _myUniversityName = '';
+  LatLng? _myUniversityCenter;
+  bool _accountTypePrompting = false;
+  String? _myPhotoPath;
+
+  StorageService get _storage => StorageService(client: widget.client!);
+
+  static const Map<String, String> _categorySlugs = {
+    'Books': 'textbooks',
+    'Tech': 'electronics',
+    'Room': 'furniture-room',
+    'Style': 'clothing',
+    'Food': 'food',
+    'Tutoring': 'tutoring',
+    'Services': 'other-services',
+    'Other': 'other',
+  };
+
   @override
   void initState() {
     super.initState();
@@ -177,6 +265,10 @@ class _CampyHomeState extends State<CampyHome> {
     if (userId != null) {
       _subscribeToNotifications(userId);
       unawaited(_loadListings());
+      unawaited(_loadMyCampus());
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        unawaited(_maybePromptAccountType());
+      });
     }
     _authSubscription = widget.client?.auth.onAuthStateChange.listen((state) {
       final nextUserId = state.session?.user.id;
@@ -188,10 +280,16 @@ class _CampyHomeState extends State<CampyHome> {
           _unreadMessages = 0;
           _unreadNotifications = 0;
           _listings.clear();
+          _myUniversityId = null;
+          _myUniversityName = '';
+          _myUniversityCenter = null;
+          _myPhotoPath = null;
         });
       } else {
         _subscribeToNotifications(nextUserId);
         unawaited(_loadListings());
+        unawaited(_loadMyCampus());
+        unawaited(_maybePromptAccountType());
       }
     });
   }
@@ -199,9 +297,73 @@ class _CampyHomeState extends State<CampyHome> {
   @override
   void dispose() {
     _searchController.dispose();
+    _places.dispose();
     unawaited(_authSubscription?.cancel());
     unawaited(_notificationSubscription?.cancel());
     super.dispose();
+  }
+
+  Future<void> _loadMyCampus() async {
+    final client = widget.client;
+    final user = client?.auth.currentUser;
+    if (client == null || user == null) return;
+    try {
+      final profile = await client
+          .from('profiles')
+          .select('university_id,photo_url')
+          .eq('id', user.id)
+          .maybeSingle();
+      final universityId = profile?['university_id'] as String?;
+      final photoPath = profile?['photo_url'] as String?;
+      if (universityId == null) {
+        if (mounted) {
+          setState(() {
+            _myUniversityId = null;
+            _myUniversityName = '';
+            _myUniversityCenter = null;
+            _myPhotoPath = photoPath;
+          });
+        }
+        return;
+      }
+
+      final university = await client
+          .from('universities')
+          .select('name,latitude,longitude')
+          .eq('id', universityId)
+          .maybeSingle();
+      final name = university?['name'] as String? ?? '';
+      var latitude = (university?['latitude'] as num?)?.toDouble();
+      var longitude = (university?['longitude'] as num?)?.toDouble();
+
+      // Fall back to the bundled directory when the campus pin is unset.
+      if ((latitude == null || longitude == null) && name.isNotEmpty) {
+        final directory = await _universityDirectory;
+        for (final entry in directory) {
+          if (entry.name.toLowerCase() == name.toLowerCase() &&
+              entry.latitude != null &&
+              entry.longitude != null) {
+            latitude = entry.latitude;
+            longitude = entry.longitude;
+            break;
+          }
+        }
+      }
+
+      if (!mounted) return;
+      setState(() {
+        _myUniversityId = universityId;
+        _myUniversityName = name;
+        _myPhotoPath = photoPath;
+        _myUniversityCenter = (latitude != null && longitude != null)
+            ? LatLng(latitude, longitude)
+            : null;
+      });
+    } on PostgrestException {
+      // Campus info is best-effort; forms fall back to text entry.
+    } catch (_) {
+      // Ignore.
+    }
   }
 
   void _subscribeToNotifications(String userId) {
@@ -248,7 +410,7 @@ class _CampyHomeState extends State<CampyHome> {
       final rows = await client
           .from('listings')
           .select(
-            'id,title,price,is_free,item_condition,pickup_location,quantity_available,category_id',
+            'id,title,price,is_free,item_condition,pickup_location,quantity_available,category_id,place_position,place_note,places(name),listing_photos(storage_path,sort_order)',
           )
           .eq('status', 'active')
           .gt('quantity_available', 0)
@@ -257,28 +419,57 @@ class _CampyHomeState extends State<CampyHome> {
       setState(() {
         _listings
           ..clear()
-          ..addAll(
-            rows.map((row) {
-              final categoryId = row['category_id'] as String?;
-              return _Listing(
-                id: row['id'] as String,
-                title: row['title'] as String? ?? '',
-                category: categoryNames[categoryId] ?? 'Other',
-                priceUgx: (row['price'] as num?)?.round() ?? 0,
-                isFree: row['is_free'] as bool? ?? false,
-                quantityAvailable:
-                    row['quantity_available'] as int? ?? 1,
-                location: row['pickup_location'] as String? ?? 'Campus pickup',
-                condition: row['item_condition'] as String? ?? 'good',
-              );
-            }),
-          );
+          ..addAll(rows.map((row) => _listingFromRow(row, categoryNames)));
       });
     } on PostgrestException catch (error) {
       if (mounted) _showMessage(error.message);
     } catch (_) {
       if (mounted) _showMessage('Could not load listings. Pull to retry.');
     }
+  }
+
+  _Listing _listingFromRow(
+    Map<String, dynamic> row,
+    Map<String, String> categoryNames,
+  ) {
+    final categoryId = row['category_id'] as String?;
+    final place = row['places'];
+    final placeName = place is Map
+        ? (place['name'] as String?)
+        : null;
+    final photos = row['listing_photos'];
+    final photoPaths = <String>[];
+    if (photos is List) {
+      final ordered = photos.whereType<Map>().toList()
+        ..sort(
+          (a, b) => ((a['sort_order'] as num?)?.toInt() ?? 0).compareTo(
+            (b['sort_order'] as num?)?.toInt() ?? 0,
+          ),
+        );
+      for (final photo in ordered) {
+        final path = photo['storage_path'] as String?;
+        if (path != null && path.isNotEmpty) photoPaths.add(path);
+      }
+    }
+    final client = widget.client;
+    return _Listing(
+      id: row['id'] as String,
+      title: row['title'] as String? ?? '',
+      category: categoryNames[categoryId] ?? 'Other',
+      priceUgx: (row['price'] as num?)?.round() ?? 0,
+      isFree: row['is_free'] as bool? ?? false,
+      quantityAvailable: (row['quantity_available'] as num?)?.toInt() ?? 1,
+      location: row['pickup_location'] as String? ?? 'Campus pickup',
+      condition: row['item_condition'] as String? ?? 'good',
+      photoUrls: [
+        if (client != null)
+          for (final path in photoPaths)
+            client.storage.from(StorageService.bucket).getPublicUrl(path),
+      ],
+      placeName: placeName,
+      placePosition: row['place_position'] as String?,
+      placeNote: row['place_note'] as String?,
+    );
   }
 
   Future<void> _requestPurchase(_Listing listing, int quantity) async {
@@ -317,21 +508,12 @@ class _CampyHomeState extends State<CampyHome> {
           .select('university_id')
           .eq('id', user.id)
           .maybeSingle();
-      const categorySlugs = {
-        'Books': 'textbooks',
-        'Tech': 'electronics',
-        'Room': 'furniture-room',
-        'Style': 'clothing',
-        'Food': 'food',
-        'Services': 'other-services',
-        'Other': 'other',
-      };
       final category = await client
           .from('categories')
           .select('id')
-          .eq('slug', categorySlugs[draft.category] ?? 'other')
+          .eq('slug', _categorySlugs[draft.category] ?? 'other')
           .maybeSingle();
-      await client.rpc(
+      final listingId = await client.rpc(
         'create_listing',
         params: {
           'p_university_id': profile?['university_id'],
@@ -347,14 +529,97 @@ class _CampyHomeState extends State<CampyHome> {
           'p_pickup_longitude': null,
           'p_pickup_place_id': null,
           'p_quantity': draft.quantity,
+          'p_place_id': draft.placeId,
+          'p_place_position': draft.placePosition,
+          'p_place_note': draft.placeNote,
+          'p_tutor_course': draft.tutorCourse,
         },
-      );
+      ) as String?;
+      if (listingId != null && draft.photos.isNotEmpty) {
+        await _uploadListingPhotos(client, user.id, listingId, draft.photos);
+      }
+      if (draft.placeId != null) unawaited(_recordPlaceUse(draft.placeId!));
       await _loadListings();
       if (mounted) _showMessage('Your listing is live.');
     } on PostgrestException catch (error) {
       if (mounted) _showMessage(error.message);
     } catch (_) {
       if (mounted) _showMessage('Could not publish the listing. Please try again.');
+    }
+  }
+
+  Future<void> _createWantedPost(_ListingDraft draft) async {
+    final client = widget.client;
+    final user = client?.auth.currentUser;
+    if (client == null || user == null) {
+      _showMessage('Sign in to post a request.');
+      return;
+    }
+    try {
+      final category = await client
+          .from('categories')
+          .select('id')
+          .eq('slug', _categorySlugs[draft.category] ?? 'other')
+          .maybeSingle();
+      await client.rpc(
+        'create_wanted_post',
+        params: {
+          'p_university_id': _myUniversityId,
+          'p_category_id': category?['id'],
+          'p_title': draft.title,
+          'p_description': draft.description,
+          'p_budget_min': null,
+          'p_budget_max': draft.isFree ? null : draft.priceUgx,
+          'p_place_id': draft.placeId,
+          'p_place_position': draft.placePosition,
+          'p_place_note': draft.placeNote,
+        },
+      );
+      if (draft.placeId != null) unawaited(_recordPlaceUse(draft.placeId!));
+      if (mounted) _showMessage('Your request is live.');
+    } on PostgrestException catch (error) {
+      if (mounted) _showMessage(error.message);
+    } catch (_) {
+      if (mounted) _showMessage('Could not post the request. Please try again.');
+    }
+  }
+
+  Future<void> _recordPlaceUse(String placeId) async {
+    try {
+      await _places.recordPlaceUse(placeId);
+    } catch (_) {
+      // Usage tracking is best-effort.
+    }
+  }
+
+  /// Uploads the picked photos and records them against the new listing.
+  /// A photo that fails to upload is skipped rather than losing the listing.
+  Future<void> _uploadListingPhotos(
+    SupabaseClient client,
+    String userId,
+    String listingId,
+    List<Uint8List> photos,
+  ) async {
+    for (var index = 0; index < photos.length && index < 8; index++) {
+      try {
+        final path = _storage.buildPath(
+          userId: userId,
+          folder: 'listings/$listingId',
+          name: '${index}_${DateTime.now().millisecondsSinceEpoch}.jpg',
+        );
+        await _storage.upload(
+          path: path,
+          bytes: photos[index],
+          contentType: 'image/jpeg',
+        );
+        await client.from('listing_photos').insert({
+          'listing_id': listingId,
+          'storage_path': path,
+          'sort_order': index,
+        });
+      } catch (_) {
+        // Skip this photo and continue with the rest.
+      }
     }
   }
 
@@ -388,8 +653,144 @@ class _CampyHomeState extends State<CampyHome> {
       isScrollControlled: true,
       useSafeArea: true,
       backgroundColor: Theme.of(context).colorScheme.surface,
-      builder: (context) => _NotificationInbox(client: client),
+      builder: (context) => _NotificationInbox(
+        client: client,
+        onOpenListing: _openListingById,
+        onOpenConversation: (conversationId) =>
+            _openConversation(client, conversationId),
+      ),
     );
+  }
+
+  /// Opens a listing referenced by an alert (e.g. a tutor or new-listing ping).
+  Future<void> _openListingById(String listingId) async {
+    final client = widget.client;
+    if (client == null) return;
+    try {
+      final row = await client
+          .from('listings')
+          .select(
+            'id,title,price,is_free,item_condition,pickup_location,quantity_available,category_id,place_position,place_note,places(name),listing_photos(storage_path,sort_order)',
+          )
+          .eq('id', listingId)
+          .maybeSingle();
+      if (!mounted) return;
+      if (row == null) {
+        _showMessage('That listing is no longer available.');
+        return;
+      }
+      final categories = await client.from('categories').select('id,name');
+      final categoryNames = {
+        for (final category in categories)
+          category['id'] as String: category['name'] as String,
+      };
+      if (!mounted) return;
+      _openPurchaseSheet(_listingFromRow(row, categoryNames));
+    } catch (_) {
+      if (mounted) _showMessage('Could not open the listing.');
+    }
+  }
+
+  /// Asks members to pick a Student or Vendor account on first sign-in
+  /// (including Google). Skipped entirely when a type is already set.
+  Future<void> _maybePromptAccountType() async {
+    final client = widget.client;
+    final user = client?.auth.currentUser;
+    if (client == null || user == null || !mounted || _accountTypePrompting) {
+      return;
+    }
+    _accountTypePrompting = true;
+    try {
+      final profile = await client
+          .from('profiles')
+          .select('account_type')
+          .eq('id', user.id)
+          .maybeSingle();
+      if (!mounted) return;
+      if (profile?['account_type'] != null) return;
+
+      final choice = await showDialog<String>(
+        context: context,
+        barrierDismissible: false,
+        builder: (context) => AlertDialog(
+          title: const Text('How will you use Campy?'),
+          content: const Text(
+            'Choose an account type so we can tailor your experience. Students '
+            'can buy, sell, post requests and offer tutoring. Vendors run '
+            'campus shops on the vendor package.',
+          ),
+          actions: [
+            OutlinedButton.icon(
+              onPressed: () => Navigator.pop(context, 'student'),
+              icon: const Icon(Icons.school_outlined),
+              label: const Text('Student'),
+            ),
+            FilledButton.icon(
+              onPressed: () => Navigator.pop(context, 'vendor'),
+              icon: const Icon(Icons.storefront_outlined),
+              label: const Text('Vendor'),
+            ),
+          ],
+        ),
+      );
+      if (choice == null) return;
+      await client.rpc('set_account_type', params: {'p_account_type': choice});
+      if (mounted) {
+        _showMessage(
+          choice == 'vendor'
+              ? 'Vendor account ready.'
+              : 'Student account ready.',
+        );
+      }
+    } on PostgrestException catch (error) {
+      if (mounted) _showMessage(error.message);
+    } catch (_) {
+      // Best-effort: the prompt reappears on the next sign-in.
+    } finally {
+      _accountTypePrompting = false;
+    }
+  }
+
+  /// Lets a signed-in member pick and upload a profile photo.
+  Future<void> _changeProfilePhoto() async {
+    final client = widget.client;
+    final user = client?.auth.currentUser;
+    if (client == null || user == null) {
+      _showMessage('Sign in to add a profile photo.');
+      return;
+    }
+    try {
+      final picked = await ImagePicker().pickImage(
+        source: ImageSource.gallery,
+        maxWidth: 800,
+        maxHeight: 800,
+        imageQuality: 85,
+      );
+      if (picked == null) return;
+      final bytes = await picked.readAsBytes();
+      if (!mounted) return;
+      final path = _storage.buildPath(
+        userId: user.id,
+        folder: 'avatar',
+        name: '${DateTime.now().millisecondsSinceEpoch}.jpg',
+      );
+      await _storage.upload(
+        path: path,
+        bytes: bytes,
+        contentType: 'image/jpeg',
+      );
+      await client
+          .from('profiles')
+          .update({'photo_url': path})
+          .eq('id', user.id);
+      if (!mounted) return;
+      setState(() => _myPhotoPath = path);
+      _showMessage('Profile photo updated.');
+    } on PostgrestException catch (error) {
+      if (mounted) _showMessage(error.message);
+    } catch (_) {
+      if (mounted) _showMessage('Could not update your photo. Please try again.');
+    }
   }
 
   Future<void> _signInWithGoogle() async {
@@ -427,6 +828,17 @@ class _CampyHomeState extends State<CampyHome> {
     );
   }
 
+  void _openRegister() {
+    final client = widget.client;
+    if (client == null) {
+      _showMessage('Sign-in configuration is missing from this build.');
+      return;
+    }
+    Navigator.of(context).push<void>(
+      MaterialPageRoute<void>(builder: (_) => RegisterPage(client: client)),
+    );
+  }
+
   void _openSellForm() {
     showModalBottomSheet<void>(
       context: context,
@@ -438,6 +850,11 @@ class _CampyHomeState extends State<CampyHome> {
         fieldLabel: 'What are you selling?',
         submitLabel: 'Publish listing',
         showPickupLocation: true,
+        showPlaceLocation: true,
+        service: _places,
+        universityId: _myUniversityId,
+        universityName: _myUniversityName,
+        universityCenter: _myUniversityCenter,
         onSubmit: _createListing,
       ),
     );
@@ -454,14 +871,18 @@ class _CampyHomeState extends State<CampyHome> {
         fieldLabel: 'What are you looking for?',
         submitLabel: 'Post request',
         showPickupLocation: false,
-        onSubmit: (_) => _showMessage('Wanted requests are not enabled yet.'),
+        showPlaceLocation: true,
+        service: _places,
+        universityId: _myUniversityId,
+        universityName: _myUniversityName,
+        universityCenter: _myUniversityCenter,
+        onSubmit: _createWantedPost,
       ),
     );
   }
 
   @override
   Widget build(BuildContext context) {
-    final dark = Theme.of(context).brightness == Brightness.dark;
     final pages = [
       _buildHome(),
       _buildWanted(),
@@ -475,12 +896,25 @@ class _CampyHomeState extends State<CampyHome> {
         titleSpacing: 16,
         title: const _BrandLockup(),
         actions: [
-          IconButton(
-            tooltip: dark ? 'Switch to light mode' : 'Switch to dark mode',
-            onPressed: widget.onToggleTheme,
+          PopupMenuButton<ThemeMode>(
+            tooltip: 'Appearance',
+            initialValue: widget.themeMode,
+            onSelected: widget.onThemeModeChanged,
             icon: Icon(
-              dark ? Icons.light_mode_outlined : Icons.dark_mode_outlined,
+              widget.themeMode == ThemeMode.system
+                  ? Icons.brightness_auto_outlined
+                  : widget.themeMode == ThemeMode.dark
+                  ? Icons.dark_mode_outlined
+                  : Icons.light_mode_outlined,
             ),
+            itemBuilder: (context) => [
+              for (final mode in ThemeMode.values)
+                CheckedPopupMenuItem<ThemeMode>(
+                  value: mode,
+                  checked: widget.themeMode == mode,
+                  child: Text(_themeModeLabel(mode)),
+                ),
+            ],
           ),
           IconButton(
             tooltip: 'Notifications',
@@ -668,7 +1102,7 @@ class _CampyHomeState extends State<CampyHome> {
                       crossAxisCount: columns,
                       crossAxisSpacing: 12,
                       mainAxisSpacing: 12,
-                      childAspectRatio: columns == 2 ? 0.70 : 0.76,
+                      childAspectRatio: columns == 2 ? 0.68 : 0.70,
                     ),
                     itemBuilder: (context, index) => _ListingCard(
                       listing: listings[index],
@@ -856,13 +1290,42 @@ class _CampyHomeState extends State<CampyHome> {
         const SizedBox(height: 20),
         Row(
           children: [
-            CircleAvatar(
-              radius: 32,
-              backgroundColor: Color(0xFFFFE5D2),
-              foregroundColor: _navy,
-              child: Icon(Icons.person_rounded, size: 32),
+            InkWell(
+              onTap: widget.client?.auth.currentUser == null
+                  ? null
+                  : _changeProfilePhoto,
+              customBorder: const CircleBorder(),
+              child: Stack(
+                alignment: Alignment.bottomRight,
+                children: [
+                  CircleAvatar(
+                    radius: 32,
+                    backgroundColor: const Color(0xFFFFE5D2),
+                    foregroundColor: _navy,
+                    backgroundImage: _myPhotoPath == null
+                        ? null
+                        : NetworkImage(_storage.publicUrl(_myPhotoPath!)),
+                    child: _myPhotoPath == null
+                        ? const Icon(Icons.person_rounded, size: 32)
+                        : null,
+                  ),
+                  if (widget.client?.auth.currentUser != null)
+                    Container(
+                      padding: const EdgeInsets.all(3),
+                      decoration: const BoxDecoration(
+                        color: _orange,
+                        shape: BoxShape.circle,
+                      ),
+                      child: const Icon(
+                        Icons.photo_camera,
+                        size: 13,
+                        color: Colors.white,
+                      ),
+                    ),
+                ],
+              ),
             ),
-            SizedBox(width: 14),
+            const SizedBox(width: 14),
             Expanded(
               child: Text(
                 widget.client?.auth.currentUser?.email ?? 'Guest',
@@ -875,7 +1338,7 @@ class _CampyHomeState extends State<CampyHome> {
         Text(
           widget.client?.auth.currentUser == null
               ? 'Sign in to set up your campus profile.'
-              : 'Your campus marketplace account.',
+              : 'Your campus marketplace account. Tap your photo to change it.',
         ),
         const SizedBox(height: 20),
         _buildUniversitySection(),
@@ -891,6 +1354,11 @@ class _CampyHomeState extends State<CampyHome> {
             onPressed: _openEmailAuth,
             icon: const Icon(Icons.mail_outline_rounded),
             label: const Text('Continue with email'),
+          ),
+          const SizedBox(height: 4),
+          TextButton(
+            onPressed: _openRegister,
+            child: const Text('New to Campy? Create account'),
           ),
         ] else
           OutlinedButton.icon(
@@ -1171,7 +1639,7 @@ class _SectionHeading extends StatelessWidget {
   );
 }
 
-class _ListingCard extends StatelessWidget {
+class _ListingCard extends StatefulWidget {
   const _ListingCard({
     required this.listing,
     required this.isFavorite,
@@ -1185,35 +1653,165 @@ class _ListingCard extends StatelessWidget {
   final VoidCallback onFavorite;
 
   @override
-  Widget build(BuildContext context) => Material(
-    color: Theme.of(context).colorScheme.surface,
-    borderRadius: BorderRadius.circular(8),
-    child: ListTile(
-      onTap: onTap,
-      title: Text(listing.title),
-      subtitle: Text(
-        '${listing.category} · ${listing.location} · ${listing.quantityAvailable} available',
-      ),
-      trailing: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Text(
-            listing.priceLabel,
-            style: const TextStyle(color: _orange, fontWeight: FontWeight.w900),
-          ),
-          IconButton(
-            tooltip: isFavorite ? 'Remove from saved' : 'Save listing',
-            onPressed: onFavorite,
-            icon: Icon(
-              isFavorite
-                  ? Icons.favorite_rounded
-                  : Icons.favorite_border_rounded,
+  State<_ListingCard> createState() => _ListingCardState();
+}
+
+class _ListingCardState extends State<_ListingCard> {
+  final _photoController = PageController();
+  int _photoIndex = 0;
+
+  @override
+  void dispose() {
+    _photoController.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final listing = widget.listing;
+    final photos = listing.photoUrls;
+    return Material(
+      color: theme.colorScheme.surface,
+      borderRadius: BorderRadius.circular(12),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: widget.onTap,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            AspectRatio(
+              aspectRatio: 4 / 3,
+              child: photos.isEmpty
+                  ? Container(
+                      color: theme.colorScheme.surfaceContainerHighest,
+                      child: Icon(
+                        Icons.image_outlined,
+                        size: 34,
+                        color: theme.colorScheme.onSurfaceVariant,
+                      ),
+                    )
+                  : Stack(
+                      fit: StackFit.expand,
+                      children: [
+                        PageView.builder(
+                          controller: _photoController,
+                          itemCount: photos.length,
+                          onPageChanged: (value) =>
+                              setState(() => _photoIndex = value),
+                          itemBuilder: (context, index) => Image.network(
+                            photos[index],
+                            fit: BoxFit.cover,
+                            errorBuilder: (_, _, _) => Container(
+                              color: theme.colorScheme.surfaceContainerHighest,
+                              child: Icon(
+                                Icons.broken_image_outlined,
+                                color: theme.colorScheme.onSurfaceVariant,
+                              ),
+                            ),
+                          ),
+                        ),
+                        if (photos.length > 1)
+                          Positioned(
+                            bottom: 6,
+                            left: 0,
+                            right: 0,
+                            child: Row(
+                              mainAxisAlignment: MainAxisAlignment.center,
+                              children: [
+                                for (var i = 0; i < photos.length; i++)
+                                  Container(
+                                    width: 6,
+                                    height: 6,
+                                    margin: const EdgeInsets.symmetric(
+                                      horizontal: 2,
+                                    ),
+                                    decoration: BoxDecoration(
+                                      shape: BoxShape.circle,
+                                      color: i == _photoIndex
+                                          ? _orange
+                                          : Colors.white.withValues(alpha: 0.75),
+                                    ),
+                                  ),
+                              ],
+                            ),
+                          ),
+                        Positioned(
+                          top: 2,
+                          right: 2,
+                          child: Material(
+                            color: theme.colorScheme.surface.withValues(
+                              alpha: 0.85,
+                            ),
+                            shape: const CircleBorder(),
+                            child: IconButton(
+                              visualDensity: VisualDensity.compact,
+                              tooltip: widget.isFavorite
+                                  ? 'Remove from saved'
+                                  : 'Save listing',
+                              onPressed: widget.onFavorite,
+                              iconSize: 18,
+                              icon: Icon(
+                                widget.isFavorite
+                                    ? Icons.favorite_rounded
+                                    : Icons.favorite_border_rounded,
+                                color: _orange,
+                              ),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
             ),
-          ),
-        ],
+            Padding(
+              padding: const EdgeInsets.fromLTRB(10, 8, 10, 10),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    listing.title,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(fontWeight: FontWeight.w900),
+                  ),
+                  const SizedBox(height: 3),
+                  Text(
+                    '${listing.category} · ${listing.quantityAvailable} available',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: theme.textTheme.bodySmall,
+                  ),
+                  const SizedBox(height: 3),
+                  Row(
+                    children: [
+                      const Icon(Icons.place_outlined, size: 13, color: _teal),
+                      const SizedBox(width: 3),
+                      Expanded(
+                        child: Text(
+                          listing.meetupLabel,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: theme.textTheme.bodySmall,
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 6),
+                  Text(
+                    listing.priceLabel,
+                    style: const TextStyle(
+                      color: _orange,
+                      fontWeight: FontWeight.w900,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
       ),
-    ),
-  );
+    );
+  }
 }
 
 class _PurchaseSheet extends StatefulWidget {
@@ -1228,6 +1826,14 @@ class _PurchaseSheet extends StatefulWidget {
 
 class _PurchaseSheetState extends State<_PurchaseSheet> {
   int _quantity = 1;
+  final _photoController = PageController();
+  int _photoIndex = 0;
+
+  @override
+  void dispose() {
+    _photoController.dispose();
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) => Padding(
@@ -1236,6 +1842,10 @@ class _PurchaseSheetState extends State<_PurchaseSheet> {
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
+        if (widget.listing.photoUrls.isNotEmpty) ...[
+          _buildPhotoCarousel(context),
+          const SizedBox(height: 16),
+        ],
         Text(
           widget.listing.title,
           style: Theme.of(context).textTheme.headlineSmall?.copyWith(
@@ -1277,6 +1887,159 @@ class _PurchaseSheetState extends State<_PurchaseSheet> {
           style: Theme.of(context).textTheme.bodySmall,
         ),
       ],
+    ),
+  );
+
+  Widget _buildPhotoCarousel(BuildContext context) {
+    final theme = Theme.of(context);
+    final photos = widget.listing.photoUrls;
+    return ClipRRect(
+      borderRadius: BorderRadius.circular(14),
+      child: AspectRatio(
+        aspectRatio: 4 / 3,
+        child: Stack(
+          fit: StackFit.expand,
+          children: [
+            PageView.builder(
+              controller: _photoController,
+              itemCount: photos.length,
+              onPageChanged: (value) => setState(() => _photoIndex = value),
+              itemBuilder: (context, index) => GestureDetector(
+                onTap: () => _openFullScreen(context, index),
+                child: Image.network(
+                  photos[index],
+                  fit: BoxFit.cover,
+                  errorBuilder: (_, _, _) => Container(
+                    color: theme.colorScheme.surfaceContainerHighest,
+                    child: Icon(
+                      Icons.broken_image_outlined,
+                      color: theme.colorScheme.onSurfaceVariant,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+            if (photos.length > 1)
+              Positioned(
+                bottom: 8,
+                left: 0,
+                right: 0,
+                child: Row(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    for (var i = 0; i < photos.length; i++)
+                      Container(
+                        width: 7,
+                        height: 7,
+                        margin: const EdgeInsets.symmetric(horizontal: 2.5),
+                        decoration: BoxDecoration(
+                          shape: BoxShape.circle,
+                          color: i == _photoIndex
+                              ? _orange
+                              : Colors.white.withValues(alpha: 0.75),
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+            Positioned(
+              top: 8,
+              right: 8,
+              child: Material(
+                color: Colors.black.withValues(alpha: 0.45),
+                shape: const CircleBorder(),
+                child: IconButton(
+                  visualDensity: VisualDensity.compact,
+                  tooltip: 'View full screen',
+                  onPressed: () => _openFullScreen(context, _photoIndex),
+                  iconSize: 18,
+                  icon: const Icon(
+                    Icons.fullscreen_rounded,
+                    color: Colors.white,
+                  ),
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  void _openFullScreen(BuildContext context, int startIndex) {
+    final photos = widget.listing.photoUrls;
+    showDialog<void>(
+      context: context,
+      barrierColor: Colors.black,
+      builder: (context) => _PhotoViewer(
+        photos: photos,
+        initialIndex: startIndex,
+        title: widget.listing.title,
+      ),
+    );
+  }
+}
+
+class _PhotoViewer extends StatefulWidget {
+  const _PhotoViewer({
+    required this.photos,
+    required this.initialIndex,
+    required this.title,
+  });
+
+  final List<String> photos;
+  final int initialIndex;
+  final String title;
+
+  @override
+  State<_PhotoViewer> createState() => _PhotoViewerState();
+}
+
+class _PhotoViewerState extends State<_PhotoViewer> {
+  late final PageController _controller = PageController(
+    initialPage: widget.initialIndex,
+  );
+  late int _index = widget.initialIndex;
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => Scaffold(
+    backgroundColor: Colors.black,
+    appBar: AppBar(
+      backgroundColor: Colors.black,
+      foregroundColor: Colors.white,
+      title: Text(
+        widget.photos.length > 1
+            ? '${widget.title} · ${_index + 1}/${widget.photos.length}'
+            : widget.title,
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+      ),
+    ),
+    body: PageView.builder(
+      controller: _controller,
+      itemCount: widget.photos.length,
+      onPageChanged: (value) => setState(() => _index = value),
+      itemBuilder: (context, index) => InteractiveViewer(
+        minScale: 1,
+        maxScale: 4,
+        child: Center(
+          child: Image.network(
+            widget.photos[index],
+            fit: BoxFit.contain,
+            errorBuilder: (_, _, _) => const Icon(
+              Icons.broken_image_outlined,
+              color: Colors.white54,
+              size: 48,
+            ),
+          ),
+        ),
+      ),
     ),
   );
 }
@@ -1342,6 +2105,11 @@ class _ListingDraft {
     required this.quantity,
     required this.condition,
     required this.pickupLocation,
+    this.photos = const [],
+    this.placeId,
+    this.placePosition = 'at',
+    this.placeNote,
+    this.tutorCourse,
   });
 
   final String title;
@@ -1353,6 +2121,11 @@ class _ListingDraft {
   final int quantity;
   final String condition;
   final String pickupLocation;
+  final List<Uint8List> photos;
+  final String? placeId;
+  final String placePosition;
+  final String? placeNote;
+  final String? tutorCourse;
 }
 
 class _DraftForm extends StatefulWidget {
@@ -1361,14 +2134,24 @@ class _DraftForm extends StatefulWidget {
     required this.fieldLabel,
     required this.submitLabel,
     required this.showPickupLocation,
+    required this.showPlaceLocation,
     required this.onSubmit,
+    this.service,
+    this.universityId,
+    this.universityName = '',
+    this.universityCenter,
   });
 
   final String title;
   final String fieldLabel;
   final String submitLabel;
   final bool showPickupLocation;
+  final bool showPlaceLocation;
   final ValueChanged<_ListingDraft> onSubmit;
+  final PlacesService? service;
+  final String? universityId;
+  final String universityName;
+  final LatLng? universityCenter;
 
   @override
   State<_DraftForm> createState() => _DraftFormState();
@@ -1380,9 +2163,20 @@ class _DraftFormState extends State<_DraftForm> {
   final _priceController = TextEditingController();
   final _quantityController = TextEditingController(text: '1');
   final _pickupController = TextEditingController();
+  final _noteController = TextEditingController();
+  final _tutorCourseController = TextEditingController();
   String _category = 'Books';
   String _priceType = 'Price';
   String _condition = 'good';
+  String? _placeId;
+  String? _placeName;
+  String _position = 'at';
+  final List<Uint8List> _photos = [];
+
+  bool get _usesSavedPlaces =>
+      widget.showPlaceLocation &&
+      widget.service != null &&
+      widget.universityId != null;
 
   @override
   void dispose() {
@@ -1391,7 +2185,248 @@ class _DraftFormState extends State<_DraftForm> {
     _priceController.dispose();
     _quantityController.dispose();
     _pickupController.dispose();
+    _noteController.dispose();
+    _tutorCourseController.dispose();
     super.dispose();
+  }
+
+  Future<void> _pickOnMap({String initialName = ''}) async {
+    final service = widget.service;
+    final universityId = widget.universityId;
+    if (service == null || universityId == null) return;
+
+    final place = await Navigator.of(context).push<Place>(
+      MaterialPageRoute(
+        builder: (context) => PlacePickerPage(
+          service: service,
+          universityId: universityId,
+          universityName: widget.universityName,
+          universityCenter: widget.universityCenter,
+          initialName: initialName,
+        ),
+      ),
+    );
+
+    if (place != null && mounted) {
+      setState(() {
+        _placeId = place.id;
+        _placeName = place.name;
+      });
+    }
+  }
+
+  void _clearPlace() {
+    setState(() {
+      _placeId = null;
+      _placeName = null;
+      _position = 'at';
+      _noteController.clear();
+    });
+  }
+
+  Widget _buildPlaceSection() {
+    if (!_usesSavedPlaces) {
+      return TextField(
+        controller: _pickupController,
+        decoration: const InputDecoration(
+          labelText: 'Pickup area or meeting point',
+          hintText: 'For example, the library entrance',
+          prefixIcon: Icon(Icons.place_outlined),
+        ),
+      );
+    }
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        PlaceSuggestionField(
+          service: widget.service!,
+          universityId: widget.universityId!,
+          onPlaceSelected: (suggestion) => setState(() {
+            _placeId = suggestion.place.id;
+            _placeName = suggestion.place.name;
+          }),
+          onCreatePlaceRequested: (typed) => _pickOnMap(initialName: typed),
+          onChooseOnMap: () => _pickOnMap(),
+        ),
+        if (_placeName != null) ...[
+          const SizedBox(height: 10),
+          Card(
+            margin: EdgeInsets.zero,
+            child: ListTile(
+              dense: true,
+              leading: const Icon(Icons.check_circle, color: _teal),
+              title: Text(_placeName!, maxLines: 1, overflow: TextOverflow.ellipsis),
+              subtitle: const Text('Saved meetup location'),
+              trailing: TextButton(
+                onPressed: _clearPlace,
+                child: const Text('Change'),
+              ),
+            ),
+          ),
+          const SizedBox(height: 10),
+          Text(
+            'Where exactly?',
+            style: Theme.of(context).textTheme.labelLarge,
+          ),
+          const SizedBox(height: 6),
+          Wrap(
+            spacing: 8,
+            runSpacing: 4,
+            children: [
+              for (final position in kPlacePositions)
+                ChoiceChip(
+                  label: Text(placePositionLabel(position)),
+                  selected: _position == position,
+                  onSelected: (_) => setState(() => _position = position),
+                ),
+            ],
+          ),
+          const SizedBox(height: 12),
+          TextField(
+            controller: _noteController,
+            maxLength: 100,
+            decoration: const InputDecoration(
+              labelText: 'Note (optional)',
+              hintText: 'e.g. by the main gate',
+            ),
+          ),
+        ],
+      ],
+    );
+  }
+
+  Future<void> _pickPhotos() async {
+    try {
+      final picked = await ImagePicker().pickMultiImage(
+        maxWidth: 1200,
+        maxHeight: 1200,
+        imageQuality: 85,
+      );
+      if (picked.isEmpty) return;
+      final loaded = <Uint8List>[];
+      for (final file in picked) {
+        loaded.add(await file.readAsBytes());
+      }
+      if (!mounted) return;
+      setState(() {
+        for (final bytes in loaded) {
+          if (_photos.length >= 8) break;
+          _photos.add(bytes);
+        }
+      });
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Could not add photos. Please try again.')),
+        );
+      }
+    }
+  }
+
+  Widget _buildPhotoSection() {
+    final theme = Theme.of(context);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          'Photos',
+          style: theme.textTheme.labelLarge?.copyWith(
+            fontWeight: FontWeight.w700,
+          ),
+        ),
+        const SizedBox(height: 4),
+        Text(
+          'Add up to 8 photos. The first one is the cover.',
+          style: theme.textTheme.bodySmall?.copyWith(
+            color: theme.colorScheme.onSurfaceVariant,
+          ),
+        ),
+        const SizedBox(height: 8),
+        SizedBox(
+          height: 88,
+          child: ListView.separated(
+            scrollDirection: Axis.horizontal,
+            itemCount: _photos.length + (_photos.length < 8 ? 1 : 0),
+            separatorBuilder: (_, _) => const SizedBox(width: 8),
+            itemBuilder: (context, index) {
+              if (index == _photos.length) {
+                return InkWell(
+                  onTap: _pickPhotos,
+                  borderRadius: BorderRadius.circular(8),
+                  child: Container(
+                    width: 88,
+                    decoration: BoxDecoration(
+                      borderRadius: BorderRadius.circular(8),
+                      border: Border.all(color: theme.dividerColor),
+                    ),
+                    child: const Column(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        Icon(Icons.add_a_photo_outlined),
+                        SizedBox(height: 4),
+                        Text('Add', style: TextStyle(fontSize: 12)),
+                      ],
+                    ),
+                  ),
+                );
+              }
+              return Stack(
+                children: [
+                  ClipRRect(
+                    borderRadius: BorderRadius.circular(8),
+                    child: Image.memory(
+                      _photos[index],
+                      width: 88,
+                      height: 88,
+                      fit: BoxFit.cover,
+                    ),
+                  ),
+                  if (index == 0)
+                    Positioned(
+                      left: 2,
+                      bottom: 2,
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 5,
+                          vertical: 1,
+                        ),
+                        decoration: BoxDecoration(
+                          color: _orange,
+                          borderRadius: BorderRadius.circular(4),
+                        ),
+                        child: const Text(
+                          'Cover',
+                          style: TextStyle(fontSize: 10, color: Colors.white),
+                        ),
+                      ),
+                    ),
+                  Positioned(
+                    top: 2,
+                    right: 2,
+                    child: InkWell(
+                      onTap: () => setState(() => _photos.removeAt(index)),
+                      child: Container(
+                        padding: const EdgeInsets.all(2),
+                        decoration: const BoxDecoration(
+                          color: Colors.black54,
+                          shape: BoxShape.circle,
+                        ),
+                        child: const Icon(
+                          Icons.close,
+                          size: 14,
+                          color: Colors.white,
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              );
+            },
+          ),
+        ),
+      ],
+    );
   }
 
   @override
@@ -1411,49 +2446,22 @@ class _DraftFormState extends State<_DraftForm> {
               ).textTheme.headlineSmall?.copyWith(fontWeight: FontWeight.w900),
             ),
             const SizedBox(height: 14),
-            OutlinedButton.icon(
-              onPressed: null,
-              icon: const Icon(Icons.add_a_photo_outlined),
-              label: const Text('Photo uploads after setup'),
-            ),
+            _buildPhotoSection(),
             const SizedBox(height: 12),
             TextField(
               controller: _titleController,
               autofocus: true,
               decoration: InputDecoration(labelText: widget.fieldLabel),
             ),
-            if (widget.showPickupLocation) ...[
+            const SizedBox(height: 12),
+            TextField(
+              controller: _descriptionController,
+              maxLines: 3,
+              decoration: const InputDecoration(labelText: 'Description'),
+            ),
+            if (widget.showPlaceLocation) ...[
               const SizedBox(height: 12),
-              TextField(
-                controller: _descriptionController,
-                maxLines: 3,
-                decoration: const InputDecoration(labelText: 'Description'),
-              ),
-            ],
-            if (widget.showPickupLocation) ...[
-              const SizedBox(height: 12),
-              TextField(
-                controller: _pickupController,
-                decoration: const InputDecoration(
-                  labelText: 'Pickup area or meeting point',
-                  hintText: 'For example, the library entrance',
-                  prefixIcon: Icon(Icons.place_outlined),
-                ),
-              ),
-              Align(
-                alignment: Alignment.centerLeft,
-                child: TextButton.icon(
-                  onPressed: () => ScaffoldMessenger.of(context).showSnackBar(
-                    const SnackBar(
-                      content: Text(
-                        'Google Maps place search needs a restricted API key. You can enter a pickup area above for now.',
-                      ),
-                    ),
-                  ),
-                  icon: const Icon(Icons.map_outlined, size: 18),
-                  label: const Text('Choose on map'),
-                ),
-              ),
+              _buildPlaceSection(),
             ],
             const SizedBox(height: 12),
             DropdownButtonFormField<String>(
@@ -1466,6 +2474,7 @@ class _DraftFormState extends State<_DraftForm> {
                         'Room',
                         'Style',
                         'Food',
+                        'Tutoring',
                         'Services',
                         'Other',
                       ]
@@ -1477,6 +2486,20 @@ class _DraftFormState extends State<_DraftForm> {
               onChanged: (value) =>
                   setState(() => _category = value ?? _category),
             ),
+            if (_category == 'Tutoring') ...[
+              const SizedBox(height: 12),
+              TextField(
+                controller: _tutorCourseController,
+                textCapitalization: TextCapitalization.words,
+                decoration: const InputDecoration(
+                  labelText: 'Course you tutor',
+                  hintText: 'e.g. BSc Computer Science',
+                  prefixIcon: Icon(Icons.menu_book_outlined),
+                  helperText:
+                      'Students on the same course are notified when you post.',
+                ),
+              ),
+            ],
             const SizedBox(height: 12),
             SegmentedButton<String>(
               segments: const [
@@ -1493,8 +2516,10 @@ class _DraftFormState extends State<_DraftForm> {
               TextField(
                 controller: _priceController,
                 keyboardType: TextInputType.number,
-                decoration: const InputDecoration(
-                  labelText: 'Price in Ugandan shillings',
+                decoration: InputDecoration(
+                  labelText: widget.showPickupLocation
+                      ? 'Price in Ugandan shillings'
+                      : 'Budget in Ugandan shillings',
                   prefixText: 'UGX ',
                 ),
               ),
@@ -1541,6 +2566,16 @@ class _DraftFormState extends State<_DraftForm> {
                         );
                         return;
                       }
+                      final note = _noteController.text.trim();
+                      final tutorCourse = _tutorCourseController.text.trim();
+                      if (_category == 'Tutoring' && tutorCourse.length < 2) {
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          const SnackBar(
+                            content: Text('Add the course you are tutoring.'),
+                          ),
+                        );
+                        return;
+                      }
                       Navigator.pop(context);
                       widget.onSubmit(
                         _ListingDraft(
@@ -1552,7 +2587,14 @@ class _DraftFormState extends State<_DraftForm> {
                           isNegotiable: _priceType == 'Flexible',
                           quantity: widget.showPickupLocation ? quantity : 1,
                           condition: _condition,
-                          pickupLocation: _pickupController.text.trim(),
+                          pickupLocation:
+                              _placeName ?? _pickupController.text.trim(),
+                          photos: List.of(_photos),
+                          placeId: _placeId,
+                          placePosition: _position,
+                          placeNote: note.isEmpty ? null : note,
+                          tutorCourse:
+                              _category == 'Tutoring' ? tutorCourse : null,
                         ),
                       );
                     },
@@ -1569,9 +2611,15 @@ class _DraftFormState extends State<_DraftForm> {
 }
 
 class _NotificationInbox extends StatefulWidget {
-  const _NotificationInbox({required this.client});
+  const _NotificationInbox({
+    required this.client,
+    required this.onOpenListing,
+    required this.onOpenConversation,
+  });
 
   final SupabaseClient client;
+  final ValueChanged<String> onOpenListing;
+  final ValueChanged<String> onOpenConversation;
 
   @override
   State<_NotificationInbox> createState() => _NotificationInboxState();
@@ -1591,7 +2639,9 @@ class _NotificationInboxState extends State<_NotificationInbox> {
     if (userId == null) return const [];
     return widget.client
         .from('notifications')
-        .select('id,kind,title,body,read_at,created_at,data,deal_id,conversation_id')
+        .select(
+          'id,kind,title,body,read_at,created_at,data,listing_id,deal_id,conversation_id',
+        )
         .eq('recipient_id', userId)
         .order('created_at', ascending: false)
         .limit(50);
@@ -1621,6 +2671,41 @@ class _NotificationInboxState extends State<_NotificationInbox> {
       }
     }
   }
+
+  /// Marks the alert read, then opens the listing or chat it points to.
+  Future<void> _open(Map<String, dynamic> notification) async {
+    final kind = notification['kind'] as String? ?? '';
+    final conversationId = notification['conversation_id'] as String?;
+    final listingId =
+        notification['listing_id'] as String? ??
+        (notification['data'] is Map
+            ? (notification['data'] as Map)['listing_id'] as String?
+            : null);
+
+    await _markRead(notification);
+    if (!mounted) return;
+
+    final opensChat = kind == 'order_accepted' || kind == 'new_message';
+    if (opensChat && conversationId != null) {
+      Navigator.of(context).pop();
+      widget.onOpenConversation(conversationId);
+    } else if (listingId != null) {
+      Navigator.of(context).pop();
+      widget.onOpenListing(listingId);
+    }
+  }
+
+  IconData _icon(String kind) => switch (kind) {
+    'campy_announcement' => Icons.campaign_rounded,
+    'new_message' => Icons.chat_bubble_outline_rounded,
+    'tutor_available' => Icons.school_outlined,
+    'new_listing' => Icons.storefront_outlined,
+    'order_accepted' => Icons.check_circle_outline_rounded,
+    'order_rejected' => Icons.cancel_outlined,
+    'order_completed' => Icons.verified_outlined,
+    'review_received' => Icons.star_outline_rounded,
+    _ => Icons.notifications_active_outlined,
+  };
 
   @override
   Widget build(BuildContext context) => FractionallySizedBox(
@@ -1666,11 +2751,7 @@ class _NotificationInboxState extends State<_NotificationInbox> {
                             ? const Color(0xFFFFECDD)
                             : Theme.of(context).colorScheme.surface,
                         child: Icon(
-                          isSupport
-                              ? Icons.campaign_rounded
-                              : kind == 'new_message'
-                              ? Icons.chat_bubble_outline_rounded
-                              : Icons.notifications_active_outlined,
+                          _icon(kind),
                           color: isSupport ? _orange : _teal,
                         ),
                       ),
@@ -1694,7 +2775,7 @@ class _NotificationInboxState extends State<_NotificationInbox> {
                         ],
                       ),
                       subtitle: Text(notification['body'] as String? ?? ''),
-                      onTap: () => _markRead(notification),
+                      onTap: isPurchase ? null : () => _open(notification),
                       trailing: isPurchase
                           ? Wrap(
                               spacing: 4,
@@ -1874,7 +2955,6 @@ class _EmailAuthSheet extends StatefulWidget {
 class _EmailAuthSheetState extends State<_EmailAuthSheet> {
   final _emailController = TextEditingController();
   final _passwordController = TextEditingController();
-  bool _isSignUp = false;
   bool _isBusy = false;
 
   @override
@@ -1884,21 +2964,61 @@ class _EmailAuthSheetState extends State<_EmailAuthSheet> {
     super.dispose();
   }
 
-  Future<void> _submit() async {
+  Future<void> _signIn() async {
     final email = _emailController.text.trim();
     final password = _passwordController.text;
     if (email.isEmpty || password.length < 6) return;
     setState(() => _isBusy = true);
     try {
-      if (_isSignUp) {
-        await widget.client.auth.signUp(email: email, password: password);
-      } else {
-        await widget.client.auth.signInWithPassword(
-          email: email,
-          password: password,
+      await widget.client.auth.signInWithPassword(
+        email: email,
+        password: password,
+      );
+      if (mounted) Navigator.pop(context);
+    } on AuthException catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(error.message)),
         );
       }
-      if (mounted) Navigator.pop(context);
+    } finally {
+      if (mounted) setState(() => _isBusy = false);
+    }
+  }
+
+  Future<void> _openRegister() async {
+    final registered = await Navigator.of(context).push<bool>(
+      MaterialPageRoute<bool>(
+        builder: (_) => RegisterPage(client: widget.client),
+      ),
+    );
+    if (!mounted || registered == null) return;
+    // Signed in straight away, or a confirmation email was sent: either way the
+    // sign-in sheet has done its job.
+    Navigator.pop(context);
+  }
+
+  Future<void> _forgotPassword() async {
+    final email = _emailController.text.trim();
+    if (!email.contains('@')) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Enter your email, then tap Forgot password.')),
+      );
+      return;
+    }
+    setState(() => _isBusy = true);
+    try {
+      await widget.client.auth.resetPasswordForEmail(
+        email,
+        redirectTo: kIsWeb
+            ? Uri.base.origin
+            : 'com.campy.app.campy://login-callback/',
+      );
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Check your email for the reset link.')),
+        );
+      }
     } on AuthException catch (error) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
@@ -1920,7 +3040,7 @@ class _EmailAuthSheetState extends State<_EmailAuthSheet> {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Text(
-            _isSignUp ? 'Create your Campy account' : 'Sign in to Campy',
+            'Sign in to Campy',
             style: Theme.of(context).textTheme.headlineSmall?.copyWith(
               fontWeight: FontWeight.w900,
             ),
@@ -1929,25 +3049,44 @@ class _EmailAuthSheetState extends State<_EmailAuthSheet> {
           TextField(
             controller: _emailController,
             keyboardType: TextInputType.emailAddress,
-            decoration: const InputDecoration(labelText: 'Email'),
+            autofillHints: const [AutofillHints.email],
+            decoration: const InputDecoration(
+              labelText: 'Email',
+              prefixIcon: Icon(Icons.mail_outline),
+            ),
           ),
           const SizedBox(height: 10),
           TextField(
             controller: _passwordController,
             obscureText: true,
-            decoration: const InputDecoration(labelText: 'Password'),
-          ),
-          const SizedBox(height: 16),
-          FilledButton(
-            onPressed: _isBusy ? null : _submit,
-            style: FilledButton.styleFrom(minimumSize: const Size.fromHeight(48)),
-            child: Text(_isBusy ? 'Please wait...' : _isSignUp ? 'Create account' : 'Sign in'),
-          ),
-          TextButton(
-            onPressed: () => setState(() => _isSignUp = !_isSignUp),
-            child: Text(
-              _isSignUp ? 'Already have an account? Sign in' : 'New to Campy? Create account',
+            onSubmitted: (_) => _signIn(),
+            decoration: const InputDecoration(
+              labelText: 'Password',
+              prefixIcon: Icon(Icons.lock_outline),
             ),
+          ),
+          Align(
+            alignment: Alignment.centerRight,
+            child: TextButton(
+              onPressed: _isBusy ? null : _forgotPassword,
+              child: const Text('Forgot password?'),
+            ),
+          ),
+          FilledButton(
+            onPressed: _isBusy ? null : _signIn,
+            style: FilledButton.styleFrom(minimumSize: const Size.fromHeight(48)),
+            child: Text(_isBusy ? 'Please wait...' : 'Sign in'),
+          ),
+          const SizedBox(height: 4),
+          Row(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              const Text('New to Campy?'),
+              TextButton(
+                onPressed: _isBusy ? null : _openRegister,
+                child: const Text('Create account'),
+              ),
+            ],
           ),
         ],
       ),

@@ -21,10 +21,12 @@ void main() {
 
     expect(find.text('Showing'), findsOneWidget);
     expect(find.text('No listings yet'), findsOneWidget);
-    expect(find.byTooltip('Switch to dark mode'), findsOneWidget);
+    expect(find.byTooltip('Appearance'), findsOneWidget);
 
-    await tester.tap(find.byTooltip('Switch to dark mode'));
-    await tester.pump();
+    await tester.tap(find.byTooltip('Appearance'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Dark').last);
+    await tester.pumpAndSettle();
 
     expect(
       tester.widget<MaterialApp>(find.byType(MaterialApp)).themeMode,

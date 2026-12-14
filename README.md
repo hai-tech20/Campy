@@ -1,19 +1,96 @@
 # Campy
 
-Campy is a Flutter campus marketplace. The interface currently shows empty
-states until sign-in and live Supabase queries are connected. Listing forms do
-not save records yet. Prices use `$` until a launch country and currency are
-selected. Any email address and any typed university name are allowed; the
-Ugandan institution directory is suggestions only, not an accreditation gate.
+Campy is a Flutter campus marketplace backed by Supabase. Listings, wanted
+posts, notifications, and community-built meetup locations all save to the live
+database once the app is configured and the user signs in. Prices use UGX.
+
+Any email address and any typed university name are allowed; the Ugandan
+institution directory is suggestions only, not an accreditation gate.
 
 ## Run Locally
 
+Sign-in and every live query need the project's publishable (formerly anon) key
+at build time. Copy the example file and paste your key:
+
 ```powershell
+Copy-Item dart_defines.example.json dart_defines.json
+# then edit dart_defines.json
+
 flutter pub get
-flutter run
+flutter run --dart-define-from-file=dart_defines.json
 ```
 
+For a web build or preview:
+
+```powershell
+flutter build web --release --dart-define-from-file=dart_defines.json
+```
+
+`dart_defines.json` is git-ignored; never commit the key or a `service_role`
+key. The same key can be passed ad hoc with
+`--dart-define=SUPABASE_PUBLISHABLE_KEY=...`.
+
 Run the widget tests with `flutter test`.
+
+## Supabase Setup
+
+The project URL is `https://kjgkvhvbabzgdladsqci.supabase.co`. In the Supabase
+Dashboard, open **SQL Editor** and run the SQL files in this order:
+
+1. [`supabase/schema.sql`](supabase/schema.sql) — tables, RLS, and the
+   `campy-images` storage bucket.
+2. [`supabase/university_directory_migration.sql`](supabase/university_directory_migration.sql)
+   — directory metadata and pickup coordinates.
+3. [`supabase/commerce_notifications_migration.sql`](supabase/commerce_notifications_migration.sql)
+   — notifications, deals, and the base `create_listing`.
+4. [`supabase/places_migration.sql`](supabase/places_migration.sql) — community
+   places schema, RLS, and safety config.
+5. [`supabase/places_search_migration.sql`](supabase/places_search_migration.sql)
+   — ranked suggestion RPCs.
+6. [`supabase/places_create_migration.sql`](supabase/places_create_migration.sql)
+   — create/use RPCs.
+7. [`supabase/places_listing_migration.sql`](supabase/places_listing_migration.sql)
+   — places wired into listings and wanted posts.
+8. [`supabase/places_safety_migration.sql`](supabase/places_safety_migration.sql)
+   — banned words, rate limits, radius check, auto-verification, reporting.
+9. [`supabase/places_admin_migration.sql`](supabase/places_admin_migration.sql)
+   — admin moderation queue and merge tools.
+10. [`supabase/registration_profiles_migration.sql`](supabase/registration_profiles_migration.sql)
+    — sign-up profile fields (date of birth, course, account type, legal).
+11. [`supabase/tutor_notifications_migration.sql`](supabase/tutor_notifications_migration.sql)
+    — `tutor_course` on listings and course-based tutor alerts.
+12. [`supabase/notifications_extra_migration.sql`](supabase/notifications_extra_migration.sql)
+    — order-completed and review-received alerts.
+
+`pg_trgm` must be enabled under **Database > Extensions** before step 5; the
+migration detects its schema and wraps `similarity()` accordingly.
+
+To enable moderation, create a user account, then add that user's UUID to
+`public.admin_users` from the SQL Editor.
+
+### Sign-in providers
+
+In the Supabase Dashboard under **Authentication > Providers**: enable **Email**
+and **Google**, and add the redirect URLs your build uses (for Google OAuth the
+app uses `com.campy.app.campy://login-callback/` on mobile and the site origin
+on web).
+
+### Storage
+
+Create a public bucket named `campy-images` (limit 1 MB, types
+`image/jpeg`, `image/png`, `image/webp`) if `schema.sql` did not already.
+
+## Community Places
+
+Meetup locations are community-built and stored in `public.places`; the app does
+not use Google Places or Autocomplete. Suggestions come from Campy's own saved
+places for the user's university (plus nearby campuses). When nothing matches,
+the user drops a pin on an OpenStreetMap map (`flutter_map`) to add a place,
+which starts `unverified` and auto-verifies once three distinct users have used
+it. New pins must fall within the configurable radius (`place_max_radius_km`,
+default 3 km) of the university centre. Every listing or wanted post stores a
+`place_id` plus a `position` chip (`at`, `behind`, `in_front_of`, `next_to`,
+`near`) and an optional note (max 100 characters).
 
 ## University Logo Assets
 
@@ -41,33 +118,3 @@ download.
 Generated assets are consumed by `UniversityLogo`, which uses a stable
 monogram/icon fallback when an image is unavailable or fails to load. Re-run
 `flutter pub get` after changing the catalog or assets.
-
-## Supabase Setup
-
-The project URL is `https://kjgkvhvbabzgdladsqci.supabase.co`. In the Supabase
-Dashboard, open **SQL Editor**, create a query, paste in
-[`supabase/schema.sql`](supabase/schema.sql), and run it. The script creates the
-MVP tables, row-level security policies, and the `campy-images` storage bucket.
-
-To enable moderation, first create a user account, then add that user's UUID to
-`public.admin_users` from the SQL Editor. The app still needs the project's
-publishable (formerly anon) key before Supabase client integration. Never put a
-`service_role` key in the mobile app or share it in chat.
-
-To add the directory and pickup coordinates, run
-[`supabase/university_directory_migration.sql`](supabase/university_directory_migration.sql)
-after `schema.sql`.
-
-## Campus And Pickup Maps
-
-The catalog's city/district labels are suggestions only; missing coordinates
-remain null rather than being guessed from a district. For reliable distance
-sorting, verify each campus pin once and save its latitude/longitude. For seller
-pickup, use Places Autocomplete and save the selected public place name,
-place ID, and coordinates. Distance can then be computed from stored points;
-the app should not geocode every listing while loading the feed.
-
-Google Maps/Places UI is not connected yet. It needs a Google Cloud project with
-billing and APIs enabled, plus Android/iOS-restricted keys configured outside
-source control. Until then, sellers can type a pickup area and the app does not
-claim to calculate exact nearby distances.

@@ -43,3 +43,7 @@ app.*.map.json
 /android/app/debug
 /android/app/profile
 /android/app/release
+
+# Local Supabase build config (holds the publishable/anon key). Never commit.
+dart_defines.json
+.env
