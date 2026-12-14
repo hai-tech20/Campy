@@ -2,6 +2,6 @@
   "$schema": "https://openapi.vercel.sh/vercel.json",
   "framework": null,
   "installCommand": "echo \"Flutter SDK is fetched during the build step\"",
-  "buildCommand": "export PATH=\"/usr/local/bin:/usr/bin:/bin:$PATH\"; bash vercel-build.sh",
+  "buildCommand": "export PATH=\"/usr/local/bin:/usr/bin:/bin:$PATH\"; /bin/sh vercel-build.sh",
   "outputDirectory": "build/web"
 }

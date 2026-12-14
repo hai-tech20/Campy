@@ -1,18 +1,42 @@
-#!/usr/bin/env bash
-# Vercel has no Flutter SDK, so fetch a pinned stable channel once, then
-# build the Flutter web bundle into build/web.
+#!/bin/sh
+# Vercel has no Flutter SDK, so fetch a pinned stable channel once, then build
+# the Flutter web bundle into build/web.
+#
+# Written for POSIX sh so it runs regardless of which shell Vercel uses.
 
 # Vercel's build shell can drop the standard system directories from PATH,
-# which makes even `bash` and `git` unresolvable (exit 127). Restore them first.
+# which makes even `git`/`curl` unresolvable (exit 127). Restore them first.
 export PATH="/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:$PATH"
 
 set -e
 
-FLUTTER_HOME="$HOME/flutter"
+echo "=== campy build environment ==="
+echo "pwd:  $(pwd)"
+echo "HOME: ${HOME:-<unset>}"
+echo "PATH: $PATH"
+for tool in git curl wget tar xz sh bash; do
+  if command -v "$tool" >/dev/null 2>&1; then
+    echo "found:   $tool -> $(command -v "$tool")"
+  else
+    echo "MISSING: $tool"
+  fi
+done
+echo "==============================="
+
+FLUTTER_VERSION="3.38.9"
+FLUTTER_HOME="${HOME:-$PWD}/flutter"
 
 if [ ! -x "$FLUTTER_HOME/bin/flutter" ]; then
-  echo "Fetching Flutter stable into $FLUTTER_HOME"
-  git clone -q --depth 1 -b stable https://github.com/flutter/flutter.git "$FLUTTER_HOME"
+  echo "Fetching Flutter $FLUTTER_VERSION into $FLUTTER_HOME"
+  if command -v git >/dev/null 2>&1; then
+    git clone -q --depth 1 -b stable https://github.com/flutter/flutter.git "$FLUTTER_HOME"
+  else
+    echo "git is unavailable; downloading the Flutter SDK tarball instead"
+    curl -fsSL \
+      "https://storage.googleapis.com/flutter_infra_release/releases/stable/linux/flutter_linux_${FLUTTER_VERSION}-stable.tar.xz" \
+      -o /tmp/flutter.tar.xz
+    tar -xJf /tmp/flutter.tar.xz -C "$(dirname "$FLUTTER_HOME")"
+  fi
 fi
 
 export PATH="$FLUTTER_HOME/bin:$PATH"
