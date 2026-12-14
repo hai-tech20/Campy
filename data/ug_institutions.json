@@ -1,0 +1,31 @@
+{
+  "catalog_source": "https://unche.or.ug/all-academic-programs/",
+  "catalog_note": "Starter suggestion catalog only, not a complete or authoritative accreditation register. Verify each institution and domain against NCHE before production. Free-text institution names remain allowed.",
+  "institutions": [
+    {"name":"Makerere University","slug":"makerere-university","abbreviation":"Mak","domain":"makerere.ac.ug","city":"Kampala","district":"Kampala"},
+    {"name":"Kyambogo University","slug":"kyambogo-university","abbreviation":"KYU","domain":"kyu.ac.ug","city":"Kampala","district":"Kampala"},
+    {"name":"Mbarara University of Science and Technology","slug":"mbarara-university-of-science-and-technology","abbreviation":"MUST","domain":"must.ac.ug","city":"Mbarara","district":"Mbarara"},
+    {"name":"Gulu University","slug":"gulu-university","abbreviation":"GU","domain":"gu.ac.ug","city":"Gulu","district":"Gulu"},
+    {"name":"Busitema University","slug":"busitema-university","abbreviation":"BU","domain":"busitema.ac.ug","city":"Busitema","district":"Busia"},
+    {"name":"Kabale University","slug":"kabale-university","abbreviation":"Kab","domain":"kab.ac.ug","city":"Kabale","district":"Kabale"},
+    {"name":"Lira University","slug":"lira-university","abbreviation":"LU","domain":"lirauni.ac.ug","city":"Lira","district":"Lira"},
+    {"name":"Muni University","slug":"muni-university","abbreviation":"MU","domain":"muni.ac.ug","city":"Arua","district":"Arua"},
+    {"name":"Soroti University","slug":"soroti-university","abbreviation":"SUN","domain":"sun.ac.ug","city":"Soroti","district":"Soroti"},
+    {"name":"Uganda Christian University","slug":"uganda-christian-university","abbreviation":"UCU","domain":"ucu.ac.ug","city":"Mukono","district":"Mukono"},
+    {"name":"Uganda Martyrs University","slug":"uganda-martyrs-university","abbreviation":"UMU","domain":"umu.ac.ug","city":"Nkozi","district":"Mpigi"},
+    {"name":"Islamic University in Uganda","slug":"islamic-university-in-uganda","abbreviation":"IUIU","domain":"iuiu.ac.ug","city":"Mbale","district":"Mbale"},
+    {"name":"Kampala International University","slug":"kampala-international-university","abbreviation":"KIU","domain":"kiu.ac.ug","city":"Kampala","district":"Kampala"},
+    {"name":"Kampala University","slug":"kampala-university","abbreviation":"KU","domain":"ku.ac.ug","city":"Kampala","district":"Kampala"},
+    {"name":"Nkumba University","slug":"nkumba-university","abbreviation":"NU","domain":"nkumbauniversity.ac.ug","city":"Entebbe","district":"Wakiso"},
+    {"name":"Ndejje University","slug":"ndejje-university","abbreviation":"NDU","domain":"ndu.ac.ug","city":"Bombo","district":"Luweero"},
+    {"name":"Bugema University","slug":"bugema-university","abbreviation":"BU","domain":"bugemauniv.ac.ug","city":"Bugema","district":"Luweero"},
+    {"name":"Bishop Stuart University","slug":"bishop-stuart-university","abbreviation":"BSU","domain":"bsu.ac.ug","city":"Mbarara","district":"Mbarara"},
+    {"name":"Cavendish University Uganda","slug":"cavendish-university-uganda","abbreviation":"CUU","domain":"cavendish.ac.ug","city":"Kampala","district":"Kampala"},
+    {"name":"Victoria University Uganda","slug":"victoria-university-uganda","abbreviation":"VU","domain":"vu.ac.ug","city":"Kampala","district":"Kampala"},
+    {"name":"Clarke International University","slug":"clarke-international-university","abbreviation":"CIU","domain":"ciu.ac.ug","city":"Kampala","district":"Kampala"},
+    {"name":"International University of East Africa","slug":"international-university-of-east-africa","abbreviation":"IUEA","domain":"iuea.ac.ug","city":"Kampala","district":"Kampala"},
+    {"name":"SEETA University","slug":"seeta-university","abbreviation":"SU","domain":"su.ac.ug","city":"Mbalala","district":"Mukono","manual_logo":"seeta-university.png"},
+    {"name":"Mildmay Institute of Health Sciences","slug":"mildmay-institute-of-health-sciences","abbreviation":"MIHS","city":"Kampala","district":"Kampala","manual_logo":"mildmay-institute-of-health-sciences.png"},
+    {"name":"Muteesa I Royal University","slug":"muteesa-i-royal-university","abbreviation":"MRU","domain":"mru.ac.ug","city":"Kampala & Masaka","manual_logo":"muteesa-i-royal-university.png"}
+  ]
+}
