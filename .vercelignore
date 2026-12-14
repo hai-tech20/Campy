@@ -1,0 +1,12 @@
+# Keep Vercel from mistaking the repo for a Python project and from uploading
+# everything it does not need for a Flutter web build.
+scripts/
+supabase/
+test/
+ios/
+android/
+linux/
+macos/
+windows/
+build/
+.dart_tool/

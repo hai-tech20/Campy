@@ -8,9 +8,14 @@ import 'package:latlong2/latlong.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
+import 'pages/forgot_password_page.dart';
 import 'pages/register_page.dart';
+import 'pages/vendor/business_hub_page.dart';
+import 'services/ads_service.dart';
 import 'services/places_service.dart';
 import 'services/storage_service.dart';
+import 'widgets/ad_surfaces.dart';
+import 'widgets/app_install_prompt.dart';
 import 'widgets/place_picker_page.dart';
 import 'widgets/place_suggestion_field.dart';
 import 'widgets/university_logo.dart';
@@ -127,10 +132,12 @@ class _CampyApplicationState extends State<CampyApplication> {
     theme: _campyTheme(Brightness.light),
     darkTheme: _campyTheme(Brightness.dark),
     themeMode: _themeMode,
-    home: CampyHome(
-      themeMode: _themeMode,
-      onThemeModeChanged: _setThemeMode,
-      client: widget.client,
+    home: AppInstallGate(
+      child: CampyHome(
+        themeMode: _themeMode,
+        onThemeModeChanged: _setThemeMode,
+        client: widget.client,
+      ),
     ),
   );
 }
@@ -149,6 +156,7 @@ class _Listing {
     this.placeName,
     this.placePosition,
     this.placeNote,
+    this.isRent = false,
   });
 
   final String id;
@@ -163,10 +171,12 @@ class _Listing {
   final String? placeName;
   final String? placePosition;
   final String? placeNote;
+  final bool isRent;
 
-  String get priceLabel => isFree || priceUgx == 0
-      ? 'Free'
-      : 'UGX ${_formatUgx(priceUgx)}';
+  String get priceLabel {
+    if (isRent) return 'For rent · UGX ${_formatUgx(priceUgx)}';
+    return isFree || priceUgx == 0 ? 'Free' : 'UGX ${_formatUgx(priceUgx)}';
+  }
 
   /// Meetup line shown on cards: the saved place, its position chip and the
   /// short note. Falls back to the free-text pickup location.
@@ -243,6 +253,8 @@ class _CampyHomeState extends State<CampyHome> {
   LatLng? _myUniversityCenter;
   bool _accountTypePrompting = false;
   String? _myPhotoPath;
+  String? _myAccountType;
+  List<ActiveAd> _featuredAds = const [];
 
   StorageService get _storage => StorageService(client: widget.client!);
 
@@ -261,13 +273,22 @@ class _CampyHomeState extends State<CampyHome> {
   void initState() {
     super.initState();
     _universityDirectory = UniversityDirectory.load();
-    final userId = widget.client?.auth.currentUser?.id;
-    if (userId != null) {
+    final client = widget.client;
+    final userId = client?.auth.currentUser?.id;
+    if (client != null && userId != null) {
       _subscribeToNotifications(userId);
       unawaited(_loadListings());
       unawaited(_loadMyCampus());
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        unawaited(_maybePromptAccountType());
+      unawaited(_loadFeaturedAds());
+      WidgetsBinding.instance.addPostFrameCallback((_) async {
+        await _maybePromptAccountType();
+        if (!mounted) return;
+        await maybeShowPromoPopup(
+          context,
+          client: client,
+          universityId: _myUniversityId,
+          onOpen: _openActiveAd,
+        );
       });
     }
     _authSubscription = widget.client?.auth.onAuthStateChange.listen((state) {
@@ -284,11 +305,15 @@ class _CampyHomeState extends State<CampyHome> {
           _myUniversityName = '';
           _myUniversityCenter = null;
           _myPhotoPath = null;
+          _myAccountType = null;
+          _featuredAds = const [];
+          _selectedTab = 0;
         });
       } else {
         _subscribeToNotifications(nextUserId);
         unawaited(_loadListings());
         unawaited(_loadMyCampus());
+        unawaited(_loadFeaturedAds());
         unawaited(_maybePromptAccountType());
       }
     });
@@ -310,11 +335,12 @@ class _CampyHomeState extends State<CampyHome> {
     try {
       final profile = await client
           .from('profiles')
-          .select('university_id,photo_url')
+          .select('university_id,photo_url,account_type')
           .eq('id', user.id)
           .maybeSingle();
       final universityId = profile?['university_id'] as String?;
       final photoPath = profile?['photo_url'] as String?;
+      final accountType = profile?['account_type'] as String?;
       if (universityId == null) {
         if (mounted) {
           setState(() {
@@ -322,8 +348,10 @@ class _CampyHomeState extends State<CampyHome> {
             _myUniversityName = '';
             _myUniversityCenter = null;
             _myPhotoPath = photoPath;
+            _myAccountType = accountType;
           });
         }
+        unawaited(_loadFeaturedAds());
         return;
       }
 
@@ -355,15 +383,45 @@ class _CampyHomeState extends State<CampyHome> {
         _myUniversityId = universityId;
         _myUniversityName = name;
         _myPhotoPath = photoPath;
+        _myAccountType = accountType;
         _myUniversityCenter = (latitude != null && longitude != null)
             ? LatLng(latitude, longitude)
             : null;
       });
+      unawaited(_loadFeaturedAds());
     } on PostgrestException {
       // Campus info is best-effort; forms fall back to text entry.
     } catch (_) {
       // Ignore.
     }
+  }
+
+  /// Loads the sponsored vendor rail for the home feed. Best-effort.
+  Future<void> _loadFeaturedAds() async {
+    final client = widget.client;
+    if (client == null || client.auth.currentUser == null) return;
+    final ads = await AdsService(client: client).activeAds(
+      'featured_vendor',
+      universityId: _myUniversityId,
+      limit: 10,
+    );
+    if (!mounted) return;
+    setState(() => _featuredAds = ads);
+  }
+
+  /// Opens whatever an advertisement points to: the promoted listing when it
+  /// exists locally, otherwise a lightweight summary of the shop offer.
+  void _openActiveAd(ActiveAd ad) {
+    final listingId = ad.listingId;
+    if (listingId != null) {
+      for (final listing in _listings) {
+        if (listing.id == listingId) {
+          _openPurchaseSheet(listing);
+          return;
+        }
+      }
+    }
+    _showMessage('${ad.shopName}: ${ad.title}');
   }
 
   void _subscribeToNotifications(String userId) {
@@ -410,7 +468,7 @@ class _CampyHomeState extends State<CampyHome> {
       final rows = await client
           .from('listings')
           .select(
-            'id,title,price,is_free,item_condition,pickup_location,quantity_available,category_id,place_position,place_note,places(name),listing_photos(storage_path,sort_order)',
+            'id,title,price,is_free,is_rent,item_condition,pickup_location,quantity_available,category_id,place_position,place_note,places(name),listing_photos(storage_path,sort_order)',
           )
           .eq('status', 'active')
           .gt('quantity_available', 0)
@@ -458,6 +516,7 @@ class _CampyHomeState extends State<CampyHome> {
       category: categoryNames[categoryId] ?? 'Other',
       priceUgx: (row['price'] as num?)?.round() ?? 0,
       isFree: row['is_free'] as bool? ?? false,
+      isRent: row['is_rent'] as bool? ?? false,
       quantityAvailable: (row['quantity_available'] as num?)?.toInt() ?? 1,
       location: row['pickup_location'] as String? ?? 'Campus pickup',
       condition: row['item_condition'] as String? ?? 'good',
@@ -533,6 +592,7 @@ class _CampyHomeState extends State<CampyHome> {
           'p_place_position': draft.placePosition,
           'p_place_note': draft.placeNote,
           'p_tutor_course': draft.tutorCourse,
+          'p_is_rent': draft.isRent,
         },
       ) as String?;
       if (listingId != null && draft.photos.isNotEmpty) {
@@ -670,7 +730,7 @@ class _CampyHomeState extends State<CampyHome> {
       final row = await client
           .from('listings')
           .select(
-            'id,title,price,is_free,item_condition,pickup_location,quantity_available,category_id,place_position,place_note,places(name),listing_photos(storage_path,sort_order)',
+            'id,title,price,is_free,is_rent,item_condition,pickup_location,quantity_available,category_id,place_position,place_note,places(name),listing_photos(storage_path,sort_order)',
           )
           .eq('id', listingId)
           .maybeSingle();
@@ -883,9 +943,18 @@ class _CampyHomeState extends State<CampyHome> {
 
   @override
   Widget build(BuildContext context) {
+    final client = widget.client;
+    final isVendor = _myAccountType == 'vendor';
     final pages = [
       _buildHome(),
-      _buildWanted(),
+      (isVendor && client != null)
+          ? BusinessHub(
+              client: client,
+              universityId: _myUniversityId,
+              universityName: _myUniversityName,
+              onSell: _openSellForm,
+            )
+          : _buildWanted(),
       const SizedBox.shrink(),
       _buildChats(),
       _buildProfile(),
@@ -951,9 +1020,13 @@ class _CampyHomeState extends State<CampyHome> {
             label: 'Home',
           ),
           NavigationDestination(
-            icon: Icon(Icons.campaign_outlined),
-            selectedIcon: Icon(Icons.campaign_rounded),
-            label: 'Wanted',
+            icon: Icon(
+              isVendor ? Icons.storefront_outlined : Icons.campaign_outlined,
+            ),
+            selectedIcon: Icon(
+              isVendor ? Icons.storefront_rounded : Icons.campaign_rounded,
+            ),
+            label: isVendor ? 'Business' : 'Wanted',
           ),
           NavigationDestination(
             icon: Icon(Icons.add_circle_outline_rounded),
@@ -1017,8 +1090,20 @@ class _CampyHomeState extends State<CampyHome> {
               ),
             ),
           ),
+          if (widget.client != null) ...[
+            const SizedBox(height: 18),
+            HomeBannerCarousel(
+              client: widget.client!,
+              universityId: _myUniversityId,
+              onOpen: _openActiveAd,
+            ),
+          ],
           const SizedBox(height: 18),
           _WelcomeBanner(onSell: _openSellForm),
+          if (_featuredAds.isNotEmpty) ...[
+            const SizedBox(height: 20),
+            FeaturedVendorRail(ads: _featuredAds, onOpen: _openActiveAd),
+          ],
           if (_listings.isEmpty)
             _EmptyState(
               icon: Icons.storefront_outlined,
@@ -1768,11 +1853,38 @@ class _ListingCardState extends State<_ListingCard> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Text(
-                    listing.title,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(fontWeight: FontWeight.w900),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          listing.title,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(fontWeight: FontWeight.w900),
+                        ),
+                      ),
+                      if (listing.isRent) ...[
+                        const SizedBox(width: 6),
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 6,
+                            vertical: 2,
+                          ),
+                          decoration: BoxDecoration(
+                            color: _teal.withValues(alpha: 0.14),
+                            borderRadius: BorderRadius.circular(6),
+                          ),
+                          child: const Text(
+                            'Rent',
+                            style: TextStyle(
+                              color: _teal,
+                              fontSize: 10,
+                              fontWeight: FontWeight.w900,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ],
                   ),
                   const SizedBox(height: 3),
                   Text(
@@ -1856,6 +1968,31 @@ class _PurchaseSheetState extends State<_PurchaseSheet> {
         Text(widget.listing.priceLabel, style: const TextStyle(color: _orange, fontWeight: FontWeight.w900)),
         const SizedBox(height: 4),
         Text('${widget.listing.quantityAvailable} available · ${widget.listing.location}'),
+        if (widget.listing.isRent) ...[
+          const SizedBox(height: 12),
+          Container(
+            padding: const EdgeInsets.all(12),
+            decoration: BoxDecoration(
+              color: _teal.withValues(alpha: 0.10),
+              borderRadius: BorderRadius.circular(10),
+            ),
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Icon(Icons.badge_outlined, size: 18, color: _teal),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    'This is a rental. Bring a valid student or national ID for '
+                    'identification; the seller keeps it and returns it once the '
+                    'item is handed back.',
+                    style: Theme.of(context).textTheme.bodySmall,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
         const SizedBox(height: 16),
         Row(
           children: [
@@ -1879,7 +2016,9 @@ class _PurchaseSheetState extends State<_PurchaseSheet> {
         FilledButton(
           onPressed: () => widget.onConfirm(_quantity),
           style: FilledButton.styleFrom(minimumSize: const Size.fromHeight(50)),
-          child: const Text('Confirm order request'),
+          child: Text(
+            widget.listing.isRent ? 'Request rental' : 'Confirm order request',
+          ),
         ),
         const SizedBox(height: 8),
         Text(
@@ -2110,6 +2249,7 @@ class _ListingDraft {
     this.placePosition = 'at',
     this.placeNote,
     this.tutorCourse,
+    this.isRent = false,
   });
 
   final String title;
@@ -2126,6 +2266,7 @@ class _ListingDraft {
   final String placePosition;
   final String? placeNote;
   final String? tutorCourse;
+  final bool isRent;
 }
 
 class _DraftForm extends StatefulWidget {
@@ -2223,6 +2364,52 @@ class _DraftFormState extends State<_DraftForm> {
       _noteController.clear();
     });
   }
+
+  /// Explains the ID-for-safety rule the first time Rent is chosen.
+  void _showRentNotice() {
+    showDialog<void>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        icon: const Icon(Icons.badge_outlined, color: _orange),
+        title: const Text('Renting out your item'),
+        content: const Text(
+          'For your safety, the person renting your product must show you a '
+          'valid student or national ID for identification. Keep the ID while '
+          'they have your item, and give it back to them once the product is '
+          'returned.',
+        ),
+        actions: [
+          FilledButton(
+            onPressed: () => Navigator.of(dialogContext).pop(),
+            child: const Text('I understand'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _rentNotice() => Container(
+    padding: const EdgeInsets.all(12),
+    decoration: BoxDecoration(
+      color: _orange.withValues(alpha: 0.08),
+      borderRadius: BorderRadius.circular(10),
+      border: Border.all(color: _orange.withValues(alpha: 0.35)),
+    ),
+    child: Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        const Icon(Icons.badge_outlined, size: 18, color: _orange),
+        const SizedBox(width: 8),
+        Expanded(
+          child: Text(
+            'Ask the renter for a valid student or national ID before handing '
+            'over the item, and return the ID once the product is returned.',
+            style: Theme.of(context).textTheme.bodySmall,
+          ),
+        ),
+      ],
+    ),
+  );
 
   Widget _buildPlaceSection() {
     if (!_usesSavedPlaces) {
@@ -2502,22 +2689,33 @@ class _DraftFormState extends State<_DraftForm> {
             ],
             const SizedBox(height: 12),
             SegmentedButton<String>(
-              segments: const [
-                ButtonSegment(value: 'Price', label: Text('Price')),
-                ButtonSegment(value: 'Flexible', label: Text('Flexible')),
-                ButtonSegment(value: 'Free', label: Text('Free')),
+              segments: [
+                const ButtonSegment(value: 'Price', label: Text('Price')),
+                const ButtonSegment(value: 'Flexible', label: Text('Flexible')),
+                const ButtonSegment(value: 'Free', label: Text('Free')),
+                if (widget.showPickupLocation)
+                  const ButtonSegment(value: 'Rent', label: Text('Rent')),
               ],
               selected: {_priceType},
-              onSelectionChanged: (value) =>
-                  setState(() => _priceType = value.first),
+              onSelectionChanged: (value) {
+                final next = value.first;
+                setState(() => _priceType = next);
+                if (next == 'Rent') _showRentNotice();
+              },
             ),
+            if (_priceType == 'Rent') ...[
+              const SizedBox(height: 10),
+              _rentNotice(),
+            ],
             if (_priceType != 'Free') ...[
               const SizedBox(height: 12),
               TextField(
                 controller: _priceController,
                 keyboardType: TextInputType.number,
                 decoration: InputDecoration(
-                  labelText: widget.showPickupLocation
+                  labelText: _priceType == 'Rent'
+                      ? 'Rent price in Ugandan shillings'
+                      : widget.showPickupLocation
                       ? 'Price in Ugandan shillings'
                       : 'Budget in Ugandan shillings',
                   prefixText: 'UGX ',
@@ -2585,6 +2783,7 @@ class _DraftFormState extends State<_DraftForm> {
                           priceUgx: _priceType == 'Free' ? 0 : parsedPrice ?? 0,
                           isFree: _priceType == 'Free',
                           isNegotiable: _priceType == 'Flexible',
+                          isRent: _priceType == 'Rent',
                           quantity: widget.showPickupLocation ? quantity : 1,
                           condition: _condition,
                           pickupLocation:
@@ -3000,33 +3199,18 @@ class _EmailAuthSheetState extends State<_EmailAuthSheet> {
 
   Future<void> _forgotPassword() async {
     final email = _emailController.text.trim();
-    if (!email.contains('@')) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Enter your email, then tap Forgot password.')),
-      );
-      return;
-    }
-    setState(() => _isBusy = true);
-    try {
-      await widget.client.auth.resetPasswordForEmail(
-        email,
-        redirectTo: kIsWeb
-            ? Uri.base.origin
-            : 'com.campy.app.campy://login-callback/',
-      );
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Check your email for the reset link.')),
-        );
-      }
-    } on AuthException catch (error) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text(error.message)),
-        );
-      }
-    } finally {
-      if (mounted) setState(() => _isBusy = false);
+    final reset = await Navigator.of(context).push<bool>(
+      MaterialPageRoute<bool>(
+        builder: (_) => ForgotPasswordPage(
+          client: widget.client,
+          initialEmail: email.contains('@') ? email : null,
+        ),
+      ),
+    );
+    if (!mounted) return;
+    if (reset == true) {
+      // The recovery flow ends with a fresh session, so the sheet can close.
+      Navigator.pop(context);
     }
   }
 

@@ -1,0 +1,7 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "framework": null,
+  "installCommand": "echo \"Flutter SDK is fetched during the build step\"",
+  "buildCommand": "git clone https://github.com/flutter/flutter.git --depth 1 -b stable .flutter && ./.flutter/bin/flutter config --no-analytics && ./.flutter/bin/flutter pub get && ./.flutter/bin/flutter build web --release --dart-define=SUPABASE_PUBLISHABLE_KEY=$SUPABASE_PUBLISHABLE_KEY",
+  "outputDirectory": "build/web"
+}

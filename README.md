@@ -61,6 +61,10 @@ Dashboard, open **SQL Editor** and run the SQL files in this order:
     — `tutor_course` on listings and course-based tutor alerts.
 12. [`supabase/notifications_extra_migration.sql`](supabase/notifications_extra_migration.sql)
     — order-completed and review-received alerts.
+13. [`supabase/vendor_ads_migration.sql`](supabase/vendor_ads_migration.sql)
+    — vendor shops, promotional campaigns, and the ad review queue.
+14. [`supabase/rent_listings_migration.sql`](supabase/rent_listings_migration.sql)
+    — the `is_rent` flag for rental listings (clothes, cameras, cars).
 
 `pg_trgm` must be enabled under **Database > Extensions** before step 5; the
 migration detects its schema and wraps `similarity()` accordingly.
@@ -74,6 +78,16 @@ In the Supabase Dashboard under **Authentication > Providers**: enable **Email**
 and **Google**, and add the redirect URLs your build uses (for Google OAuth the
 app uses `com.campy.app.campy://login-callback/` on mobile and the site origin
 on web).
+
+### Verification emails (Resend)
+
+Forgotten-password resets use an emailed 6-digit code. The
+[`supabase/functions/send-email`](supabase/functions/send-email) Edge Function
+renders the Auth "Send Email" hook through Resend. See its
+[README](supabase/functions/send-email/README.md) for the exact steps: store the
+key with `supabase secrets set RESEND_API_KEY=re_xxx RESEND_FROM="Campy <no-reply@yourdomain>"`,
+deploy with `supabase functions deploy send-email --no-verify-jwt`, and point the
+hook at it with a template that includes `{{ .Token }}`.
 
 ### Storage
 
