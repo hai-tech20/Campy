@@ -39,6 +39,10 @@ android {
     ndkVersion = flutter.ndkVersion
 
     compileOptions {
+        // flutter_local_notifications pulls in java.time APIs, which need core
+        // library desugaring on older Android versions. Without this the release
+        // build fails at :app:checkReleaseAarMetadata.
+        isCoreLibraryDesugaringEnabled = true
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
@@ -83,6 +87,12 @@ android {
             }
         }
     }
+}
+
+dependencies {
+    // Backport of the java.time / java.util.function APIs required by
+    // flutter_local_notifications. Version must match the one the plugin ships.
+    coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.4")
 }
 
 flutter {
