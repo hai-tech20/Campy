@@ -32,6 +32,14 @@ workflows:
              build/app/outputs/campy/campy.apk
       - name: Publish the APK to GitHub Releases
         script: |
+          if [ -z "$GITHUB_TOKEN" ]; then
+            echo "GITHUB_TOKEN is not set."
+            echo "Add it as a SECURE variable in the 'campy_secrets' group"
+            echo "(Codemagic -> App settings -> Environment variables)."
+            exit 1
+          fi
+          # The GitHub CLI reads GH_TOKEN, not GITHUB_TOKEN.
+          export GH_TOKEN="$GITHUB_TOKEN"
           gh release create "android-$BUILD_NUMBER" \
             --title "Campy Android $BUILD_NUMBER" \
             --notes "Campy Android build $BUILD_NUMBER" \
