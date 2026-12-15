@@ -15,10 +15,12 @@ import 'pages/forgot_password_page.dart';
 import 'pages/register_page.dart';
 import 'pages/vendor/business_hub_page.dart';
 import 'services/ads_service.dart';
+import 'services/app_update_service.dart';
 import 'services/places_service.dart';
 import 'services/storage_service.dart';
 import 'widgets/ad_surfaces.dart';
 import 'widgets/app_install_prompt.dart';
+import 'widgets/app_update_dialog.dart';
 import 'widgets/place_picker_page.dart';
 import 'widgets/place_suggestion_field.dart';
 import 'widgets/university_logo.dart';
@@ -354,6 +356,7 @@ class _CampyHomeState extends State<CampyHome> {
     _universityDirectory = UniversityDirectory.load();
     _captureDeepLink();
     unawaited(_loadCachedFeed());
+    unawaited(_checkForAppUpdate());
     final client = widget.client;
     final userId = client?.auth.currentUser?.id;
     if (client != null && userId != null) {
@@ -438,6 +441,15 @@ class _CampyHomeState extends State<CampyHome> {
     } catch (_) {
       // Caching is best-effort.
     }
+  }
+
+  /// Checks the published version manifest and prompts the member to download
+  /// a newer APK when one is available. No-op on web/desktop and when the
+  /// check fails or the installed build is already up to date.
+  Future<void> _checkForAppUpdate() async {
+    final info = await checkForAppUpdate();
+    if (info == null || !info.updateAvailable || !mounted) return;
+    await showAppUpdateDialog(context, info);
   }
 
   /// Opens whatever a shared link pointed at, once the feed has loaded.

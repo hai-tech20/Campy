@@ -2,18 +2,17 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 
+import '../services/app_release_config.dart' as release_config;
 import '../web/app_install.dart' as web_install;
-
-/// The Campy site that hosts the installable builds. Each build is committed
-/// under `web/downloads/` and served straight from the site root, so a tap
-/// downloads the file instead of bouncing to GitHub.
-const _siteBase = 'https://campy.skybuildtechnologies.com';
 
 /// Direct download for the Android build (.apk). Override with
 /// `--dart-define=APP_APK_URL=https://.../campy.apk`.
+///
+/// Defaults to the latest GitHub Release asset, which Codemagic refreshes on
+/// every build, so the button always serves the newest APK.
 const _apkUrl = String.fromEnvironment(
   'APP_APK_URL',
-  defaultValue: '$_siteBase/downloads/campy.apk',
+  defaultValue: release_config.apkDownloadUrl,
 );
 
 /// Windows installer (.exe / .msi). Empty hides the button.

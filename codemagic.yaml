@@ -30,6 +30,15 @@ workflows:
           mkdir -p build/app/outputs/campy
           cp build/app/outputs/flutter-apk/app-release.apk \
              build/app/outputs/campy/campy.apk
+      - name: Write the version manifest
+        script: |
+          # The in-app update checker compares `buildNumber` against the
+          # installed APK's version code. `version` is only shown to the user.
+          APP_VERSION=$(grep '^version:' pubspec.yaml | head -1 \
+            | sed 's/version:[[:space:]]*//' | sed 's/+.*//')
+          printf '{"version":"%s","buildNumber":%s}\n' \
+            "$APP_VERSION" "$BUILD_NUMBER" \
+            > build/app/outputs/campy/version.json
       - name: Publish the APK to GitHub Releases
         script: |
           if [ -z "$GITHUB_TOKEN" ]; then
@@ -40,10 +49,16 @@ workflows:
           fi
           # The GitHub CLI reads GH_TOKEN, not GITHUB_TOKEN.
           export GH_TOKEN="$GITHUB_TOKEN"
-          gh release create "android-$BUILD_NUMBER" \
-            --title "Campy Android $BUILD_NUMBER" \
+          # Overwrite a previous release with the same tag so the
+          # `releases/latest` redirect always serves the newest build.
+          gh release delete "android-latest" --yes || true
+          git tag -d "android-latest" 2>/dev/null || true
+          gh release create "android-latest" \
+            --title "Campy Android (latest)" \
             --notes "Campy Android build $BUILD_NUMBER" \
-            build/app/outputs/campy/campy.apk
+            build/app/outputs/campy/campy.apk \
+            build/app/outputs/campy/version.json
     artifacts:
       - build/app/outputs/campy/campy.apk
+      - build/app/outputs/campy/version.json
       - build/app/outputs/flutter-apk/*.apk
