@@ -1,9 +1,24 @@
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 const supabaseProjectUrl = 'https://kjgkvhvbabzgdladsqci.supabase.co';
-const supabasePublishableKey = String.fromEnvironment(
-  'SUPABASE_PUBLISHABLE_KEY',
-);
+
+/// The Supabase publishable (anon) key.
+///
+/// This key is designed to be public: it is embedded in every web build and
+/// only grants whatever the Row Level Security policies allow. The build can
+/// override it with `--dart-define=SUPABASE_PUBLISHABLE_KEY=...`, but the
+/// hardcoded default keeps the app working even when a build forgets to pass
+/// the define.
+const _buildTimeKey = String.fromEnvironment('SUPABASE_PUBLISHABLE_KEY');
+
+const _defaultKey =
+    'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.'
+    'eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImtqZ2t2aHZiYWJ6Z2RsYWRzcWNpIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTcxODYxNTUsImV4cCI6MjExMjc2MjE1NX0.'
+    'eQ0605_W0RUHWpfZ69_ozrIlzDEUmdgFm8Ggi7j-5Es';
+
+const supabasePublishableKey = _buildTimeKey != ''
+    ? _buildTimeKey
+    : _defaultKey;
 
 Future<SupabaseClient?> initializeCampySupabase() async {
   if (supabasePublishableKey.isEmpty) return null;

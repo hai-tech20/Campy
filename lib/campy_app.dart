@@ -359,11 +359,15 @@ class _CampyHomeState extends State<CampyHome> {
     unawaited(_checkForAppUpdate());
     final client = widget.client;
     final userId = client?.auth.currentUser?.id;
+    if (client != null) {
+      // The marketplace feed and sponsored rail are visible to everyone,
+      // signed in or not, so guests can explore before creating an account.
+      unawaited(_loadListings());
+      unawaited(_loadFeaturedAds());
+    }
     if (client != null && userId != null) {
       _subscribeToNotifications(userId);
-      unawaited(_loadListings());
       unawaited(_loadMyCampus());
-      unawaited(_loadFeaturedAds());
       WidgetsBinding.instance.addPostFrameCallback((_) async {
         await _maybePromptAccountType();
         if (!mounted) return;
@@ -384,16 +388,17 @@ class _CampyHomeState extends State<CampyHome> {
         setState(() {
           _unreadMessages = 0;
           _unreadNotifications = 0;
-          _listings.clear();
           _myUniversityId = null;
           _myUniversityName = '';
           _myUniversityCenter = null;
           _myPhotoPath = null;
           _myName = null;
           _myAccountType = null;
-          _featuredAds = const [];
           _selectedTab = 0;
         });
+        // The feed stays browsable after signing out; reload it as a guest.
+        unawaited(_loadListings());
+        unawaited(_loadFeaturedAds());
       } else {
         _subscribeToNotifications(nextUserId);
         unawaited(_loadListings());
@@ -713,9 +718,12 @@ class _CampyHomeState extends State<CampyHome> {
   }
 
   /// Loads the sponsored vendor rail for the home feed. Best-effort.
+  ///
+  /// Ads are served through an RPC that works for guests too, so this runs
+  /// even before the visitor has signed in.
   Future<void> _loadFeaturedAds() async {
     final client = widget.client;
-    if (client == null || client.auth.currentUser == null) return;
+    if (client == null) return;
     final ads = await AdsService(client: client).activeAds(
       'featured_vendor',
       universityId: _myUniversityId,
@@ -774,7 +782,7 @@ class _CampyHomeState extends State<CampyHome> {
 
   Future<void> _loadListings() async {
     final client = widget.client;
-    if (client == null || client.auth.currentUser == null) return;
+    if (client == null) return;
     if (mounted && !_isLoadingListings) {
       setState(() => _isLoadingListings = true);
     }
@@ -903,8 +911,14 @@ class _CampyHomeState extends State<CampyHome> {
 
   Future<void> _requestPurchase(_Listing listing, int quantity) async {
     final client = widget.client;
-    if (client == null || client.auth.currentUser == null) {
-      _showMessage('Sign in before placing an order.');
+    if (client == null) {
+      _showMessage('Sign-in configuration is missing from this build.');
+      return;
+    }
+    if (client.auth.currentUser == null) {
+      // Guests can browse freely, but placing an order needs an account.
+      Navigator.of(context).pop();
+      unawaited(_promptSignIn());
       return;
     }
     try {
@@ -1337,6 +1351,48 @@ class _CampyHomeState extends State<CampyHome> {
       backgroundColor: Theme.of(context).colorScheme.surface,
       builder: (context) => _EmailAuthSheet(client: client),
     );
+  }
+
+  /// Invites a signed-out visitor to sign in before an action that needs an
+  /// account (checking out, saving a university). Offers the same Google and
+  /// email choices as the profile page.
+  Future<void> _promptSignIn() async {
+    if (widget.client == null) {
+      _showMessage('Sign-in configuration is missing from this build.');
+      return;
+    }
+    final useGoogle = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+        title: const Text('Sign in to continue'),
+        content: const Text(
+          'Create a free Campy account or sign in to finish this step.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: const Text('Not now'),
+          ),
+          OutlinedButton.icon(
+            onPressed: () => Navigator.pop(context, false),
+            icon: const Icon(Icons.mail_outline_rounded, size: 18),
+            label: const Text('Email'),
+          ),
+          FilledButton.icon(
+            onPressed: () => Navigator.pop(context, true),
+            icon: const Icon(Icons.login_rounded, size: 18),
+            label: const Text('Google'),
+          ),
+        ],
+      ),
+    );
+    if (!mounted || useGoogle == null) return;
+    if (useGoogle) {
+      await _signInWithGoogle();
+    } else {
+      _openEmailAuth();
+    }
   }
 
   void _openRegister() {
@@ -2048,8 +2104,13 @@ class _CampyHomeState extends State<CampyHome> {
   Future<void> _saveUniversityName() async {
     final client = widget.client;
     final user = client?.auth.currentUser;
-    if (client == null || user == null) {
-      _showMessage('Sign in to save your university.');
+    if (client == null) {
+      _showMessage('Sign-in configuration is missing from this build.');
+      return;
+    }
+    if (user == null) {
+      // The university is stored on the account, so guests sign in first.
+      unawaited(_promptSignIn());
       return;
     }
     try {

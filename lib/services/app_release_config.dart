@@ -16,10 +16,12 @@ const String apkDownloadUrl = '$_siteBase/api/download-apk';
 
 /// URL of the version manifest published alongside each APK.
 ///
-/// Served by `api/version.ts`. The file contains a single JSON object:
+/// Served by `api/version.ts`, which Vercel exposes at `/api/version` (the
+/// file name becomes the route, so a `.json` suffix would 404). The response
+/// is a single JSON object:
 /// ```json
 /// {"version": "1.0.0", "buildNumber": 2}
 /// ```
 /// `buildNumber` is compared against the installed app's version code to
 /// decide whether an update is available.
-const String versionManifestUrl = '$_siteBase/api/version.json';
+const String versionManifestUrl = '$_siteBase/api/version';

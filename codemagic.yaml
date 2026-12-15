@@ -23,7 +23,11 @@ workflows:
         script: flutter pub get
       - name: Build release APK
         script: |
+          # "$BUILD_NUMBER" also stamps the APK's version code, so it matches
+          # the `buildNumber` written to version.json below. If they diverge,
+          # the in-app updater would keep prompting after every update.
           flutter build apk --release \
+            --build-number="$BUILD_NUMBER" \
             --dart-define=SUPABASE_PUBLISHABLE_KEY=$SUPABASE_PUBLISHABLE_KEY
       - name: Name the artifact for a clean download URL
         script: |

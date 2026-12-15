@@ -1,4 +1,8 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- Required in the release build: without it the app cannot reach
+         Supabase or load any feed content. Flutter only adds this to the
+         debug/profile manifests by default, so release builds need it here. -->
+    <uses-permission android:name="android.permission.INTERNET"/>
     <application
         android:label="campy"
         android:name="${applicationName}"
