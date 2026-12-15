@@ -2,6 +2,14 @@ workflows:
   android-release:
     name: Campy Android release
     max_build_duration: 60
+    # Start a build automatically every time code is pushed to main, so no
+    # manual trigger in the Codemagic web UI is needed.
+    triggering:
+      events:
+        - push
+      branch_patterns:
+        - pattern: main
+          include: true
     # macOS M2 is the only instance the free plan allows; it has the Android
     # SDK and JDK preinstalled, so the Android build runs fine. Switch to
     # linux_x2 only after enabling billing.
