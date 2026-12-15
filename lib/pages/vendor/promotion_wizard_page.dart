@@ -33,6 +33,12 @@ const List<_SurfaceOption> _surfaces = [
     Icons.view_carousel_outlined,
   ),
   _SurfaceOption(
+    'spotlight',
+    'Home spotlight',
+    'Rotating promo tile on the home feed for your offer.',
+    Icons.campaign_outlined,
+  ),
+  _SurfaceOption(
     'popup',
     'Popup',
     'A modal offer on app open.',

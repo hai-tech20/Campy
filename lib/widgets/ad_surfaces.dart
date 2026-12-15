@@ -275,6 +275,140 @@ class _BannerPage extends StatelessWidget {
   }
 }
 
+/// The home promo tile: a rotating spotlight filled by vendor / student
+/// "spotlight" campaigns (banners, special offers). When no campaign is live it
+/// renders [fallback] (the welcome banner), so the tile is never empty.
+class HomeSpotlight extends StatefulWidget {
+  const HomeSpotlight({
+    super.key,
+    required this.client,
+    this.universityId,
+    required this.onOpen,
+    required this.fallback,
+  });
+
+  final SupabaseClient client;
+  final String? universityId;
+  final void Function(ActiveAd ad) onOpen;
+  final Widget fallback;
+
+  @override
+  State<HomeSpotlight> createState() => _HomeSpotlightState();
+}
+
+class _HomeSpotlightState extends State<HomeSpotlight> {
+  final PageController _controller = PageController();
+  Timer? _timer;
+  List<ActiveAd> _ads = const [];
+  int _index = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  Future<void> _load() async {
+    final ads = await AdsService(client: widget.client).activeAds(
+      'spotlight',
+      universityId: widget.universityId,
+      limit: 5,
+    );
+    if (!mounted) return;
+    setState(() => _ads = ads);
+    if (ads.isNotEmpty) {
+      AdsService(
+        client: widget.client,
+      ).recordEvent(ads.first.campaignId, 'impression');
+    }
+    if (ads.length > 1) {
+      _timer = Timer.periodic(
+        const Duration(seconds: 5),
+        (_) => _autoAdvance(),
+      );
+    }
+  }
+
+  void _autoAdvance() {
+    if (!mounted || !_controller.hasClients || _ads.length < 2) return;
+    final next = (_index + 1) % _ads.length;
+    _controller.animateToPage(
+      next,
+      duration: const Duration(milliseconds: 400),
+      curve: Curves.easeInOut,
+    );
+  }
+
+  void _handleTap(ActiveAd ad) {
+    AdsService(client: widget.client).recordEvent(ad.campaignId, 'click');
+    widget.onOpen(ad);
+  }
+
+  @override
+  void dispose() {
+    _timer?.cancel();
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (_ads.isEmpty) return widget.fallback;
+
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        SizedBox(
+          height: 150,
+          child: ClipRRect(
+            borderRadius: BorderRadius.circular(14),
+            child: PageView.builder(
+              controller: _controller,
+              itemCount: _ads.length,
+              onPageChanged: (index) {
+                setState(() => _index = index);
+                AdsService(
+                  client: widget.client,
+                ).recordEvent(_ads[index].campaignId, 'impression');
+              },
+              itemBuilder: (context, index) {
+                final ad = _ads[index];
+                return GestureDetector(
+                  onTap: () => _handleTap(ad),
+                  child: _BannerPage(client: widget.client, ad: ad),
+                );
+              },
+            ),
+          ),
+        ),
+        if (_ads.length > 1)
+          Padding(
+            padding: const EdgeInsets.only(top: 8),
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                for (var i = 0; i < _ads.length; i++)
+                  AnimatedContainer(
+                    duration: const Duration(milliseconds: 250),
+                    curve: Curves.easeInOut,
+                    margin: const EdgeInsets.symmetric(horizontal: 3),
+                    width: i == _index ? 18 : 6,
+                    height: 6,
+                    decoration: BoxDecoration(
+                      color: i == _index
+                          ? _orange
+                          : _navy.withValues(alpha: 0.25),
+                      borderRadius: BorderRadius.circular(3),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+      ],
+    );
+  }
+}
+
 /// A horizontal rail of sponsored vendor cards, supplied by the caller.
 class FeaturedVendorRail extends StatelessWidget {
   const FeaturedVendorRail({

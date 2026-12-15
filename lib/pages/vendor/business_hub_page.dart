@@ -752,6 +752,8 @@ class _BusinessHubState extends State<BusinessHub> {
         return 'Sponsored listing';
       case 'banner':
         return 'Home banner';
+      case 'spotlight':
+        return 'Home spotlight';
       case 'popup':
         return 'Popup';
       case 'featured_vendor':

@@ -11,6 +11,7 @@ const Color _teal = Color(0xFF2E8E86);
 const Map<String, String> _surfaceLabels = {
   'boost': 'Sponsored listing',
   'banner': 'Home banner',
+  'spotlight': 'Home spotlight',
   'popup': 'Popup',
   'featured_vendor': 'Featured shop',
   'category_pin': 'Category pin',

@@ -23,6 +23,18 @@
 
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 
+// Some editors can't resolve the `jsr:` types above, which leaves the Deno
+// runtime flagged as an unknown name. This module-scoped declaration only feeds
+// IntelliSense: `declare` is erased at runtime, so Deno still uses its real
+// global. It is intentionally module-scoped so it can never clash with Deno's
+// own global typings.
+declare const Deno: {
+  serve: (
+    handler: (request: Request) => Response | Promise<Response>,
+  ) => void;
+  env: { get: (key: string) => string | undefined };
+};
+
 const RESEND_ENDPOINT = "https://api.resend.com/emails";
 const DEFAULT_FROM = "Campy <no-reply@campy.app>";
 const BRAND_ACCENT = "#F36B21";

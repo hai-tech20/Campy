@@ -2494,7 +2494,15 @@ class _CampyHomeState extends State<CampyHome> {
             ),
           ],
           const SizedBox(height: 18),
-          _WelcomeBanner(onSell: _openSellForm),
+          if (widget.client != null)
+            HomeSpotlight(
+              client: widget.client!,
+              universityId: _myUniversityId,
+              onOpen: _openActiveAd,
+              fallback: _WelcomeBanner(onSell: _openSellForm),
+            )
+          else
+            _WelcomeBanner(onSell: _openSellForm),
           if (_featuredAds.isNotEmpty) ...[
             const SizedBox(height: 20),
             FeaturedVendorRail(ads: _featuredAds, onOpen: _openActiveAd),
