@@ -47,3 +47,11 @@ app.*.map.json
 # Local Supabase build config (holds the publishable/anon key). Never commit.
 dart_defines.json
 .env
+
+# Android release signing. Never commit the keystore or its credentials.
+android/key.properties
+*.jks
+*.keystore
+*.p12
+campy-keystore-base64.txt
+campy-signing-password.txt
