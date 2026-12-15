@@ -1,0 +1,4 @@
+User-agent: *
+Allow: /
+
+Sitemap: https://campy.skybuildtechnologies.com/sitemap.xml

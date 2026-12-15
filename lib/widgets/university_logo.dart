@@ -15,6 +15,7 @@ class UniversityEntry {
     required this.hasLogo,
     required this.latitude,
     required this.longitude,
+    this.branches = const <String>[],
   });
 
   final String slug;
@@ -27,6 +28,11 @@ class UniversityEntry {
   final bool hasLogo;
   final double? latitude;
   final double? longitude;
+
+  /// Campus cities for a multi-branch institution, e.g. `['Kampala',
+  /// 'Luweero']`. Empty for single-campus institutions; the picker then offers
+  /// one suggestion under the plain name.
+  final List<String> branches;
 
   String get locationLabel {
     final parts = <String>{
@@ -49,6 +55,13 @@ class UniversityEntry {
       hasLogo: json['has_logo'] == true && logoPath != null,
       latitude: (json['latitude'] as num?)?.toDouble(),
       longitude: (json['longitude'] as num?)?.toDouble(),
+      branches:
+          (json['branches'] as List<dynamic>?)
+              ?.whereType<String>()
+              .map((branch) => branch.trim())
+              .where((branch) => branch.isNotEmpty)
+              .toList(growable: false) ??
+          const <String>[],
     );
   }
 }

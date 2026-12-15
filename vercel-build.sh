@@ -43,5 +43,22 @@ export PATH="$FLUTTER_HOME/bin:$PATH"
 
 flutter config --no-analytics
 flutter pub get
-flutter build web --release \
-  --dart-define=SUPABASE_PUBLISHABLE_KEY="${SUPABASE_PUBLISHABLE_KEY:-}"
+
+# Only forward a value when it is actually set, so the in-app defaults in
+# `app_install_prompt.dart` survive on deploys that do not define every URL.
+DEFINES="--dart-define=SUPABASE_PUBLISHABLE_KEY=${SUPABASE_PUBLISHABLE_KEY:-}"
+if [ -n "${APP_APK_URL:-}" ]; then
+  DEFINES="$DEFINES --dart-define=APP_APK_URL=$APP_APK_URL"
+fi
+if [ -n "${APP_IOS_URL:-}" ]; then
+  DEFINES="$DEFINES --dart-define=APP_IOS_URL=$APP_IOS_URL"
+fi
+if [ -n "${APP_WINDOWS_URL:-}" ]; then
+  DEFINES="$DEFINES --dart-define=APP_WINDOWS_URL=$APP_WINDOWS_URL"
+fi
+if [ -n "${APP_MACOS_URL:-}" ]; then
+  DEFINES="$DEFINES --dart-define=APP_MACOS_URL=$APP_MACOS_URL"
+fi
+
+# shellcheck disable=SC2086
+flutter build web --release $DEFINES

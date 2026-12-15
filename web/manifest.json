@@ -1,11 +1,14 @@
 {
-    "name": "campy",
-    "short_name": "campy",
-    "start_url": ".",
+    "name": "Campy — Campus Marketplace for University Students",
+    "short_name": "Campy",
+    "start_url": "/",
+    "scope": "/",
     "display": "standalone",
     "background_color": "#F36B21",
     "theme_color": "#F36B21",
-    "description": "A new Flutter project.",
+    "description": "Campy is the campus marketplace for university students in Uganda. Buy, sell, rent, post requests and find tutoring within your university.",
+    "lang": "en",
+    "categories": ["shopping", "education", "social"],
     "orientation": "portrait-primary",
     "prefer_related_applications": false,
     "icons": [

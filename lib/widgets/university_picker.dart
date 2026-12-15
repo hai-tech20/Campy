@@ -2,6 +2,22 @@ import 'package:flutter/material.dart';
 
 import 'university_logo.dart';
 
+/// A single row in the suggestion list. A multi-branch institution surfaces one
+/// option per branch so e.g. "Ndejje University" offers both a Kampala and a
+/// Luweero suggestion, each keeping the institution's badge and identity.
+class _UniversityOption {
+  const _UniversityOption(this.entry, this.label);
+
+  final UniversityEntry entry;
+
+  /// What the option reads, e.g. `Ndejje University — Luweero`.
+  final String label;
+
+  /// The value saved on the profile: the plain institution name, so members on
+  /// different branches of the same institution still connect.
+  String get value => entry.name;
+}
+
 class UniversityPicker extends StatefulWidget {
   const UniversityPicker({
     super.key,
@@ -27,28 +43,43 @@ class _UniversityPickerState extends State<UniversityPicker> {
     _typedValue = widget.initialValue;
   }
 
+  bool _matches(_UniversityOption option, String query) {
+    final entry = option.entry;
+    return option.label.toLowerCase().contains(query) ||
+        (entry.abbreviation?.toLowerCase().contains(query) ?? false);
+  }
+
+  List<_UniversityOption> _optionsFor(String query) {
+    if (query.isEmpty) return const <_UniversityOption>[];
+    final results = <_UniversityOption>[];
+    for (final entry in widget.institutions) {
+      final branches = entry.branches;
+      if (branches.isEmpty) {
+        final option = _UniversityOption(entry, entry.name);
+        if (_matches(option, query)) results.add(option);
+      } else {
+        for (final branch in branches) {
+          final option = _UniversityOption(entry, '${entry.name} — $branch');
+          if (_matches(option, query)) results.add(option);
+        }
+      }
+      if (results.length >= 8) break;
+    }
+    return results.take(8).toList(growable: false);
+  }
+
   @override
   Widget build(BuildContext context) => Column(
     crossAxisAlignment: CrossAxisAlignment.start,
     children: [
-      Autocomplete<UniversityEntry>(
+      Autocomplete<_UniversityOption>(
         initialValue: TextEditingValue(text: widget.initialValue),
-        displayStringForOption: (entry) => entry.name,
-        optionsBuilder: (value) {
-          final query = value.text.trim().toLowerCase();
-          if (query.isEmpty) return const Iterable<UniversityEntry>.empty();
-          return widget.institutions
-              .where(
-                (entry) =>
-                    entry.name.toLowerCase().contains(query) ||
-                    (entry.abbreviation?.toLowerCase().contains(query) ??
-                        false),
-              )
-              .take(8);
-        },
-        onSelected: (entry) {
-          setState(() => _typedValue = entry.name);
-          widget.onChanged(entry.name);
+        displayStringForOption: (option) => option.label,
+        optionsBuilder: (value) =>
+            _optionsFor(value.text.trim().toLowerCase()),
+        onSelected: (option) {
+          setState(() => _typedValue = option.label);
+          widget.onChanged(option.value);
         },
         fieldViewBuilder: (context, controller, focusNode, onFieldSubmitted) {
           return TextField(
@@ -84,7 +115,8 @@ class _UniversityPickerState extends State<UniversityPicker> {
                 shrinkWrap: true,
                 itemCount: options.length,
                 itemBuilder: (context, index) {
-                  final entry = options.elementAt(index);
+                  final option = options.elementAt(index);
+                  final entry = option.entry;
                   return ListTile(
                     leading: UniversityLogo(
                       name: entry.name,
@@ -94,12 +126,17 @@ class _UniversityPickerState extends State<UniversityPicker> {
                       hasLogo: entry.hasLogo,
                     ),
                     title: Text(
-                      entry.name,
+                      option.label,
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                     ),
-                    subtitle: Text(entry.locationLabel, maxLines: 1),
-                    onTap: () => onSelected(entry),
+                    subtitle: Text(
+                      entry.branches.isEmpty
+                          ? entry.locationLabel
+                          : '${entry.branches.length} campuses',
+                      maxLines: 1,
+                    ),
+                    onTap: () => onSelected(option),
                   );
                 },
               ),
@@ -108,6 +145,10 @@ class _UniversityPickerState extends State<UniversityPicker> {
         ),
       ),
       if (_typedValue.trim().isNotEmpty &&
+          !_optionsFor(
+            _typedValue.trim().toLowerCase(),
+          ).any((option) => option.label.toLowerCase() ==
+              _typedValue.trim().toLowerCase()) &&
           !widget.institutions.any(
             (entry) =>
                 entry.name.toLowerCase() == _typedValue.trim().toLowerCase(),

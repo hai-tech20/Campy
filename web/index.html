@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html>
+<html lang="en">
 <head>
   <!--
     If you are serving your web app in a path other than the root, change the
@@ -7,32 +7,93 @@
 
     The path provided below has to start and end with a slash "/" in order for
     it to work correctly.
-
-    For more details:
-    * https://developer.mozilla.org/en-US/docs/Web/HTML/Element/base
-
-    This is a placeholder for base href that will be replaced by the value of
-    the `--base-href` argument provided to `flutter build`.
   -->
   <base href="$FLUTTER_BASE_HREF">
 
   <meta charset="UTF-8">
   <meta content="IE=Edge" http-equiv="X-UA-Compatible">
-  <meta name="description" content="A new Flutter project.">
+
+  <title>Campy — Campus Marketplace for University Students</title>
+  <meta name="description" content="Campy is the campus marketplace for university students in Uganda. Buy and sell items, rent gear, post requests, find tutoring and connect with verified campus vendors — safely, within your university.">
+  <meta name="keywords" content="Campy, campus marketplace, university marketplace Uganda, student marketplace, buy and sell on campus, student tutoring, campus vendors, Makerere, rent on campus, second hand campus">
+  <meta name="author" content="SkyBuild Technologies">
+  <meta name="robots" content="index, follow, max-image-preview:large">
+  <meta name="theme-color" content="#F36B21">
+  <link rel="canonical" href="https://campy.skybuildtechnologies.com/">
+
+  <!-- Open Graph / Facebook / WhatsApp -->
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Campy">
+  <meta property="og:title" content="Campy — Campus Marketplace for University Students">
+  <meta property="og:description" content="Buy, sell, rent and connect across your campus. The marketplace built for university students in Uganda.">
+  <meta property="og:url" content="https://campy.skybuildtechnologies.com/">
+  <meta property="og:image" content="https://campy.skybuildtechnologies.com/icons/Icon-512.png">
+
+  <!-- Twitter -->
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="Campy — Campus Marketplace for University Students">
+  <meta name="twitter:description" content="Buy, sell, rent and connect across your campus.">
+  <meta name="twitter:image" content="https://campy.skybuildtechnologies.com/icons/Icon-512.png">
 
   <!-- iOS meta tags & icons -->
   <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black">
-  <meta name="apple-mobile-web-app-title" content="campy">
+  <meta name="apple-mobile-web-app-title" content="Campy">
   <link rel="apple-touch-icon" href="icons/Icon-192.png">
 
   <!-- Favicon -->
   <link rel="icon" type="image/png" href="favicon.png"/>
 
-  <title>campy</title>
   <link rel="manifest" href="manifest.json">
+
+  <!-- Google Search Console verification for campy.skybuildtechnologies.com -->
+  <meta name="google-site-verification" content="jkoO_dMrfJ-vzYNImDpKJHbKOKHSzEGqu5z5BJtPg98" />
+
+  <link rel="preconnect" href="https://kjgkvhvbabzgdladsqci.supabase.co" crossorigin>
+
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@graph": [
+      {
+        "@type": "Organization",
+        "@id": "https://campy.skybuildtechnologies.com/#organization",
+        "name": "Campy",
+        "url": "https://campy.skybuildtechnologies.com/",
+        "logo": "https://campy.skybuildtechnologies.com/icons/Icon-512.png",
+        "parentOrganization": {
+          "@type": "Organization",
+          "name": "SkyBuild Technologies"
+        }
+      },
+      {
+        "@type": "WebSite",
+        "@id": "https://campy.skybuildtechnologies.com/#website",
+        "name": "Campy",
+        "alternateName": "Campy Campus Marketplace",
+        "url": "https://campy.skybuildtechnologies.com/",
+        "inLanguage": "en",
+        "publisher": { "@id": "https://campy.skybuildtechnologies.com/#organization" }
+      },
+      {
+        "@type": "SoftwareApplication",
+        "name": "Campy",
+        "applicationCategory": "ShoppingApplication",
+        "operatingSystem": "Web, Android, iOS",
+        "url": "https://campy.skybuildtechnologies.com/",
+        "description": "Campus marketplace for university students in Uganda — buy, sell, rent, post requests and find tutoring.",
+        "offers": { "@type": "Offer", "price": "0", "priceCurrency": "UGX" }
+      }
+    ]
+  }
+  </script>
 </head>
 <body>
+  <noscript>
+    <h1>Campy — Campus Marketplace for University Students</h1>
+    <p>Campy is a campus marketplace for university students in Uganda. Buy and sell items, rent gear, post requests, find tutoring and connect with verified campus vendors. Please enable JavaScript to use the app.</p>
+  </noscript>
   <script src="flutter_bootstrap.js" async></script>
 </body>
 </html>
