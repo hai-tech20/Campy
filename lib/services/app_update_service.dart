@@ -34,7 +34,7 @@ Future<AppUpdateInfo?> checkForAppUpdate() async {
   try {
     final response = await http
         .get(Uri.parse(release_config.versionManifestUrl))
-        .timeout(const Duration(seconds: 10));
+        .timeout(const Duration(seconds: 5));
     if (response.statusCode != 200) return null;
 
     final payload = jsonDecode(response.body) as Map<String, dynamic>;

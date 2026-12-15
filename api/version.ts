@@ -11,7 +11,13 @@ const VERSION_URL =
 
 export default async function handler() {
   try {
-    const upstream = await fetch(VERSION_URL, { redirect: 'follow' });
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 4000);
+    const upstream = await fetch(VERSION_URL, {
+      redirect: 'follow',
+      signal: controller.signal,
+    });
+    clearTimeout(timeout);
 
     if (!upstream.ok) {
       return new Response('{}', {
