@@ -5,9 +5,9 @@ workflows:
     instance_type: linux_x2
     environment:
       flutter: stable
-      # No code signing configured: Flutter's template signs release builds
-      # with the debug key, which installs fine for direct download.
-      # The Supabase key lives in the encrypted "campy_secrets" group.
+      # Create this group in Codemagic with two SECURE variables:
+      #   SUPABASE_PUBLISHABLE_KEY  - the key from your local dart_defines.json
+      #   GITHUB_TOKEN              - a GitHub PAT with "repo" scope
       groups:
         - campy_secrets
     scripts:
@@ -22,11 +22,12 @@ workflows:
           mkdir -p build/app/outputs/campy
           cp build/app/outputs/flutter-apk/app-release.apk \
              build/app/outputs/campy/campy.apk
+      - name: Publish the APK to GitHub Releases
+        script: |
+          gh release create "android-$BUILD_NUMBER" \
+            --title "Campy Android $BUILD_NUMBER" \
+            --notes "Campy Android build $BUILD_NUMBER" \
+            build/app/outputs/campy/campy.apk
     artifacts:
       - build/app/outputs/campy/campy.apk
       - build/app/outputs/flutter-apk/*.apk
-    publishing:
-      github_releases:
-        submit: true
-        name: Campy $BUILD_NUMBER
-        tag: v1.0.$BUILD_NUMBER
