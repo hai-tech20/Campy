@@ -3,8 +3,22 @@
          Supabase or load any feed content. Flutter only adds this to the
          debug/profile manifests by default, so release builds need it here. -->
     <uses-permission android:name="android.permission.INTERNET"/>
+
+    <!-- Push notifications. On Android 13+ POST_NOTIFICATIONS must also be
+         requested at runtime, which the app does on first launch. -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
+    <uses-permission android:name="android.permission.VIBRATE"/>
+
+    <!-- Listing photos: take a new photo with the camera or pick one from the
+         gallery. These trigger the system "allow access" prompts. -->
+    <uses-permission android:name="android.permission.CAMERA"/>
+    <uses-permission android:name="android.permission.READ_MEDIA_IMAGES"/>
+    <uses-permission android:name="android.permission.READ_MEDIA_VIDEO"/>
+    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE"
+        android:maxSdkVersion="32"/>
+
     <application
-        android:label="campy"
+        android:label="Campy"
         android:name="${applicationName}"
         android:icon="@mipmap/ic_launcher">
         <activity
@@ -24,17 +38,51 @@
               android:name="io.flutter.embedding.android.NormalTheme"
               android:resource="@style/NormalTheme"
               />
+            <!-- Deep links are handled by the app_links plugin, so Flutter's
+                 built-in deep linking stays off to avoid double routing. -->
+            <meta-data
+              android:name="flutter_deeplinking_enabled"
+              android:value="false" />
             <intent-filter>
                 <action android:name="android.intent.action.MAIN"/>
                 <category android:name="android.intent.category.LAUNCHER"/>
             </intent-filter>
+
+            <!-- Supabase auth callback (e.g. email confirmation). -->
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data android:scheme="com.campy.app.campy" android:host="login-callback" />
             </intent-filter>
+
+            <!-- Shared links: open Campy straight on the product/profile page
+                 instead of the web page, when the app is installed. -->
+            <intent-filter android:autoVerify="true">
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="https" android:host="campy.skybuildtechnologies.com" />
+            </intent-filter>
+
+            <!-- Custom-scheme fallback for in-app/share links (campy://...). -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="campy" />
+            </intent-filter>
         </activity>
+
+        <!-- FCM: funnel pushed messages through one channel and use the Campy
+             mark as the notification icon instead of a generic square. -->
+        <meta-data
+            android:name="com.google.firebase.messaging.default_notification_channel_id"
+            android:value="campy_default" />
+        <meta-data
+            android:name="com.google.firebase.messaging.default_notification_icon"
+            android:resource="@drawable/ic_stat_campy" />
+
         <!-- Don't delete the meta-data below.
              This is used by the Flutter tool to generate GeneratedPluginRegistrant.java -->
         <meta-data

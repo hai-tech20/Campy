@@ -4,11 +4,15 @@
     "start_url": "/",
     "scope": "/",
     "display": "standalone",
-    "background_color": "#F36B21",
+    "background_color": "#FFFFFF",
     "theme_color": "#F36B21",
     "description": "Campy is the campus marketplace for university students in Uganda. Buy, sell, rent, post requests and find tutoring within your university.",
     "lang": "en",
-    "categories": ["shopping", "education", "social"],
+    "categories": [
+        "shopping",
+        "education",
+        "social"
+    ],
     "orientation": "portrait-primary",
     "prefer_related_applications": false,
     "icons": [

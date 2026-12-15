@@ -13,7 +13,7 @@
 	<key>CFBundleInfoDictionaryVersion</key>
 	<string>6.0</string>
 	<key>CFBundleName</key>
-	<string>campy</string>
+	<string>Campy</string>
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleURLTypes</key>
@@ -54,5 +54,18 @@
 	<true/>
 	<key>UIApplicationSupportsIndirectInputEvents</key>
 	<true/>
+	<!-- Permission prompts: listing photos and push notifications. -->
+	<key>NSCameraUsageDescription</key>
+	<string>Campy uses your camera so you can take a photo of the item you are listing.</string>
+	<key>NSPhotoLibraryUsageDescription</key>
+	<string>Campy needs access to your photos so you can add pictures to your listings.</string>
+	<key>NSPhotoLibraryAddUsageDescription</key>
+	<string>Campy saves photos you capture for your listings.</string>
+	<!-- Lets Campy receive push notifications while in the background. -->
+	<key>UIBackgroundModes</key>
+	<array>
+		<string>remote-notification</string>
+		<string>fetch</string>
+	</array>
 </dict>
 </plist>

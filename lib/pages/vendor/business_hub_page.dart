@@ -6,6 +6,7 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../../services/storage_service.dart';
 import '../../services/vendor_service.dart';
+import '../admin/admin_hub_page.dart';
 import 'admin_ads_page.dart';
 import 'promotion_wizard_page.dart';
 
@@ -300,6 +301,14 @@ class _BusinessHubState extends State<BusinessHub> {
     await Navigator.of(context).push<void>(
       MaterialPageRoute<void>(
         builder: (_) => AdminAdsPage(client: widget.client),
+      ),
+    );
+  }
+
+  Future<void> _openAdminHub() async {
+    await Navigator.of(context).push<void>(
+      MaterialPageRoute<void>(
+        builder: (_) => AdminHubPage(client: widget.client),
       ),
     );
   }
@@ -855,6 +864,21 @@ class _BusinessHubState extends State<BusinessHub> {
           ),
         ),
         if (_isAdmin) ...[
+          const SizedBox(height: 8),
+          Card(
+            child: ListTile(
+              leading: const Icon(Icons.shield_outlined, color: _navy),
+              title: const Text(
+                'Campy admin hub',
+                style: TextStyle(fontWeight: FontWeight.w900),
+              ),
+              subtitle: const Text(
+                'Verify members and vendors, review platform analytics.',
+              ),
+              trailing: const Icon(Icons.chevron_right),
+              onTap: _openAdminHub,
+            ),
+          ),
           const SizedBox(height: 8),
           Card(
             child: ListTile(

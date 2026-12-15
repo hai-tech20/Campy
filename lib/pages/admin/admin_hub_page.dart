@@ -1,0 +1,551 @@
+import 'package:flutter/material.dart';
+import 'package:supabase_flutter/supabase_flutter.dart';
+
+import '../../services/vendor_service.dart';
+
+const _orange = Color(0xFFF36B21);
+const _navy = Color(0xFF172746);
+const _teal = Color(0xFF2E8E86);
+
+/// Campy admin hub: verify members and vendors, and watch the platform.
+///
+/// Everything here is served by security-definer RPCs in
+/// `supabase/admin_platform_migration.sql` and `commerce_notifications_migration.sql`.
+/// A non-admin who opens this screen simply gets errors, never data.
+class AdminHubPage extends StatefulWidget {
+  const AdminHubPage({super.key, required this.client});
+
+  final SupabaseClient client;
+
+  @override
+  State<AdminHubPage> createState() => _AdminHubPageState();
+}
+
+class _AdminHubPageState extends State<AdminHubPage>
+    with SingleTickerProviderStateMixin {
+  late final VendorService _vendor = VendorService(client: widget.client);
+  late final TabController _tabs = TabController(length: 2, vsync: this);
+
+  final _searchController = TextEditingController();
+
+  List<Map<String, dynamic>> _members = const [];
+  Map<String, dynamic> _stats = const {};
+  bool _loadingMembers = true;
+  bool _loadingStats = true;
+  String? _membersError;
+  String? _statsError;
+  String? _busyId;
+
+  @override
+  void initState() {
+    super.initState();
+    _loadMembers();
+    _loadStats();
+  }
+
+  @override
+  void dispose() {
+    _tabs.dispose();
+    _searchController.dispose();
+    super.dispose();
+  }
+
+  Future<void> _loadMembers() async {
+    setState(() {
+      _loadingMembers = true;
+      _membersError = null;
+    });
+    try {
+      final query = _searchController.text.trim();
+      final rows = await _vendor.adminSearchProfiles(
+        query: query.isEmpty ? null : query,
+      );
+      if (!mounted) return;
+      setState(() {
+        _members = rows;
+        _loadingMembers = false;
+      });
+    } catch (error) {
+      if (!mounted) return;
+      setState(() {
+        _membersError = 'Could not load members.\n$error';
+        _loadingMembers = false;
+      });
+    }
+  }
+
+  Future<void> _loadStats() async {
+    setState(() {
+      _loadingStats = true;
+      _statsError = null;
+    });
+    try {
+      final stats = await _vendor.adminPlatformStats();
+      if (!mounted) return;
+      setState(() {
+        _stats = stats;
+        _loadingStats = false;
+      });
+    } catch (error) {
+      if (!mounted) return;
+      setState(() {
+        _statsError = 'Could not load analytics.\n$error';
+        _loadingStats = false;
+      });
+    }
+  }
+
+  void _notify(String message) {
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(SnackBar(content: Text(message)));
+  }
+
+  Future<void> _setVerified(
+    Map<String, dynamic> member, {
+    required bool verified,
+  }) async {
+    final id = member['id'] as String?;
+    if (id == null) return;
+    setState(() => _busyId = id);
+    try {
+      await _vendor.setTrustFlags(
+        userId: id,
+        verified: verified,
+        systemAccount: member['is_system_account'] as bool? ?? false,
+      );
+      if (!mounted) return;
+      _notify(verified ? 'Verified. Badge is now live.' : 'Verification removed.');
+      await _loadMembers();
+    } catch (error) {
+      if (!mounted) return;
+      _notify('Action failed: $error');
+    } finally {
+      if (mounted) setState(() => _busyId = null);
+    }
+  }
+
+  Future<void> _setShopStatus(
+    Map<String, dynamic> member,
+    String status,
+  ) async {
+    final shopId = member['shop_id'] as String?;
+    if (shopId == null) return;
+    setState(() => _busyId = member['id'] as String?);
+    try {
+      await _vendor.adminSetShopStatus(shopId, status);
+      if (!mounted) return;
+      _notify('Shop status set to $status.');
+      await _loadMembers();
+    } catch (error) {
+      if (!mounted) return;
+      _notify('Action failed: $error');
+    } finally {
+      if (mounted) setState(() => _busyId = null);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(
+        backgroundColor: _navy,
+        foregroundColor: Colors.white,
+        title: const Text('Campy admin'),
+        bottom: TabBar(
+          controller: _tabs,
+          indicatorColor: _orange,
+          labelColor: Colors.white,
+          unselectedLabelColor: Colors.white70,
+          tabs: const [
+            Tab(text: 'Members'),
+            Tab(text: 'Platform'),
+          ],
+        ),
+        actions: [
+          IconButton(
+            tooltip: 'Refresh',
+            onPressed: () {
+              _loadMembers();
+              _loadStats();
+            },
+            icon: const Icon(Icons.refresh),
+          ),
+        ],
+      ),
+      body: TabBarView(
+        controller: _tabs,
+        children: [_membersTab(), _platformTab()],
+      ),
+    );
+  }
+
+  // --- Members tab --------------------------------------------------------
+
+  Widget _membersTab() {
+    return Column(
+      children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 16, 16, 8),
+          child: TextField(
+            controller: _searchController,
+            textInputAction: TextInputAction.search,
+            onSubmitted: (_) => _loadMembers(),
+            decoration: InputDecoration(
+              hintText: 'Search a member or shop by name',
+              prefixIcon: const Icon(Icons.search),
+              suffixIcon: IconButton(
+                tooltip: 'Search',
+                icon: const Icon(Icons.arrow_forward),
+                onPressed: _loadMembers,
+              ),
+            ),
+          ),
+        ),
+        Expanded(child: _membersBody()),
+      ],
+    );
+  }
+
+  Widget _membersBody() {
+    if (_loadingMembers) {
+      return const Center(child: CircularProgressIndicator());
+    }
+    if (_membersError != null) {
+      return _errorState(_membersError!);
+    }
+    if (_members.isEmpty) {
+      return _emptyState('No members found', 'Try a different name.');
+    }
+    return RefreshIndicator(
+      onRefresh: _loadMembers,
+      child: ListView.builder(
+        padding: const EdgeInsets.fromLTRB(16, 8, 16, 32),
+        itemCount: _members.length,
+        itemBuilder: (context, index) => _memberCard(_members[index]),
+      ),
+    );
+  }
+
+  Widget _memberCard(Map<String, dynamic> member) {
+    final theme = Theme.of(context);
+    final id = member['id'] as String?;
+    final name = member['name'] as String? ?? 'Campus member';
+    final photo = member['photo_url'] as String?;
+    final university = member['university_name'] as String?;
+    final verified = member['is_verified'] as bool? ?? false;
+    final official = member['is_system_account'] as bool? ?? false;
+    final listingCount = (member['listing_count'] as num?)?.toInt() ?? 0;
+    final soldCount = (member['sold_count'] as num?)?.toInt() ?? 0;
+    final shopId = member['shop_id'] as String?;
+    final shopName = member['shop_name'] as String?;
+    final shopStatus = member['shop_status'] as String?;
+    final busy = _busyId != null && _busyId == id;
+
+    return Card(
+      margin: const EdgeInsets.only(bottom: 12),
+      child: Padding(
+        padding: const EdgeInsets.all(14),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                CircleAvatar(
+                  radius: 22,
+                  backgroundColor: _orange.withValues(alpha: 0.12),
+                  backgroundImage: photo == null ? null : NetworkImage(photo),
+                  child: photo == null
+                      ? const Icon(Icons.person_rounded, color: _orange)
+                      : null,
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          Flexible(
+                            child: Text(
+                              name,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                fontWeight: FontWeight.w900,
+                                fontSize: 16,
+                              ),
+                            ),
+                          ),
+                          if (verified) ...[
+                            const SizedBox(width: 5),
+                            const Icon(
+                              Icons.verified_rounded,
+                              size: 17,
+                              color: _teal,
+                            ),
+                          ],
+                        ],
+                      ),
+                      if (university != null && university.isNotEmpty) ...[
+                        const SizedBox(height: 2),
+                        Text(university, style: theme.textTheme.bodySmall),
+                      ],
+                      const SizedBox(height: 4),
+                      Text(
+                        '$listingCount listings · $soldCount sold',
+                        style: theme.textTheme.bodySmall,
+                      ),
+                    ],
+                  ),
+                ),
+                if (official)
+                  const Padding(
+                    padding: EdgeInsets.only(left: 6),
+                    child: Chip(
+                      label: Text('Official', style: TextStyle(fontSize: 11)),
+                      visualDensity: VisualDensity.compact,
+                      side: BorderSide.none,
+                      backgroundColor: Color(0xFFFFECDD),
+                    ),
+                  ),
+              ],
+            ),
+            const SizedBox(height: 12),
+            Row(
+              children: [
+                Expanded(
+                  child: verified
+                      ? OutlinedButton.icon(
+                          onPressed: busy
+                              ? null
+                              : () => _setVerified(member, verified: false),
+                          icon: const Icon(Icons.remove_circle_outline),
+                          label: const Text('Unverify'),
+                        )
+                      : FilledButton.icon(
+                          onPressed: busy
+                              ? null
+                              : () => _setVerified(member, verified: true),
+                          icon: const Icon(Icons.verified_outlined),
+                          label: const Text('Verify'),
+                        ),
+                ),
+              ],
+            ),
+            if (shopId != null && (shopName ?? '').isNotEmpty) ...[
+              const Divider(height: 24),
+              Row(
+                children: [
+                  const Icon(Icons.storefront_outlined, size: 18, color: _teal),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          shopName!,
+                          style: const TextStyle(fontWeight: FontWeight.w800),
+                        ),
+                        Text(
+                          'Shop: ${_shopStatusLabel(shopStatus)}',
+                          style: theme.textTheme.bodySmall,
+                        ),
+                      ],
+                    ),
+                  ),
+                  if (shopStatus != 'verified')
+                    TextButton(
+                      onPressed: busy
+                          ? null
+                          : () => _setShopStatus(member, 'verified'),
+                      child: const Text('Verify shop'),
+                    )
+                  else
+                    TextButton(
+                      onPressed: busy
+                          ? null
+                          : () => _setShopStatus(member, 'suspended'),
+                      child: const Text('Suspend'),
+                    ),
+                ],
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+
+  // --- Platform tab -------------------------------------------------------
+
+  Widget _platformTab() {
+    if (_loadingStats) {
+      return const Center(child: CircularProgressIndicator());
+    }
+    if (_statsError != null) {
+      return _errorState(_statsError!);
+    }
+    final members = _map(_stats['members']);
+    final shops = _map(_stats['shops']);
+    final listings = _map(_stats['listings']);
+    final orders = _map(_stats['orders']);
+    final perSeller = _map(_stats['per_seller']);
+    final wanted = _map(_stats['wanted']);
+    final reviews = _map(_stats['reviews']);
+
+    return RefreshIndicator(
+      onRefresh: _loadStats,
+      child: ListView(
+        padding: const EdgeInsets.fromLTRB(16, 16, 16, 32),
+        children: [
+          _sectionTitle('Members'),
+          _grid([
+            _statCard('${_int(members['total'])}', 'Total users'),
+            _statCard('${_int(members['verified'])}', 'Verified users'),
+            _statCard('${_int(members['joined_7d'])}', 'Joined (7 days)'),
+            _statCard('${_int(members['joined_30d'])}', 'Joined (30 days)'),
+          ]),
+          _sectionTitle('Products'),
+          _grid([
+            _statCard('${_int(listings['active'])}', 'Products available'),
+            _statCard('${_int(listings['available_units'])}', 'Units in stock'),
+            _statCard('${_int(listings['sold'])}', 'Products sold'),
+            _statCard('${_int(listings['deleted'])}', 'Removed'),
+          ]),
+          _sectionTitle('Orders'),
+          _grid([
+            _statCard('${_int(orders['pending'])}', 'Pending'),
+            _statCard('${_int(orders['accepted'])}', 'Accepted'),
+            _statCard('${_int(orders['completed'])}', 'Completed'),
+            _statCard('${_int(orders['sold_units'])}', 'Units sold'),
+            _statCard('${_int(orders['rejected'])}', 'Rejected'),
+            _statCard('${_int(orders['cancelled'])}', 'Cancelled'),
+          ]),
+          _sectionTitle('Seller spread (min / max per seller)'),
+          _grid([
+            _statCard('${_int(perSeller['min_sold'])}', 'Min products sold'),
+            _statCard('${_int(perSeller['max_sold'])}', 'Max products sold'),
+            _statCard('${_int(perSeller['min_available'])}', 'Min available'),
+            _statCard('${_int(perSeller['max_available'])}', 'Max available'),
+          ]),
+          _sectionTitle('Marketplace'),
+          _grid([
+            _statCard('${_int(shops['total'])}', 'Shops'),
+            _statCard('${_int(wanted['open'])}', 'Open wanted posts'),
+            _statCard('${_int(wanted['total'])}', 'Total wanted posts'),
+            _statCard('${_int(reviews['total'])}', 'Reviews'),
+            _statCard(_num(reviews['average']), 'Average rating'),
+          ]),
+        ],
+      ),
+    );
+  }
+
+  Widget _sectionTitle(String title) => Padding(
+    padding: const EdgeInsets.only(top: 8, bottom: 10),
+    child: Text(
+      title,
+      style: const TextStyle(
+        fontWeight: FontWeight.w900,
+        fontSize: 16,
+        color: _navy,
+      ),
+    ),
+  );
+
+  Widget _grid(List<Widget> cards) => Wrap(
+    spacing: 12,
+    runSpacing: 12,
+    children: cards,
+  );
+
+  Widget _statCard(String value, String label) {
+    final theme = Theme.of(context);
+    return Container(
+      width: 160,
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: theme.colorScheme.surface,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: theme.colorScheme.outlineVariant),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            value,
+            style: theme.textTheme.headlineSmall?.copyWith(
+              fontWeight: FontWeight.w900,
+              color: _orange,
+            ),
+          ),
+          const SizedBox(height: 4),
+          Text(label, style: theme.textTheme.bodySmall),
+        ],
+      ),
+    );
+  }
+
+  // --- Shared helpers -----------------------------------------------------
+
+  Widget _errorState(String message) => Center(
+    child: Padding(
+      padding: const EdgeInsets.all(24),
+      child: Text(message, textAlign: TextAlign.center),
+    ),
+  );
+
+  Widget _emptyState(String title, String message) {
+    final theme = Theme.of(context);
+    return Center(
+      child: Padding(
+        padding: const EdgeInsets.all(32),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const Icon(Icons.group_outlined, size: 56, color: _teal),
+            const SizedBox(height: 16),
+            Text(
+              title,
+              style: theme.textTheme.titleLarge?.copyWith(
+                fontWeight: FontWeight.w900,
+                color: _navy,
+              ),
+            ),
+            const SizedBox(height: 8),
+            Text(message, textAlign: TextAlign.center),
+          ],
+        ),
+      ),
+    );
+  }
+
+  String _shopStatusLabel(String? status) {
+    switch (status) {
+      case 'verified':
+        return 'Verified';
+      case 'pending':
+        return 'Pending review';
+      case 'suspended':
+        return 'Suspended';
+      default:
+        return 'Unverified';
+    }
+  }
+
+  static Map<String, dynamic> _map(Object? value) =>
+      value is Map ? value.cast<String, dynamic>() : const {};
+
+  static int _int(Object? value) => (value as num?)?.toInt() ?? 0;
+
+  static String _num(Object? value) {
+    if (value is num) {
+      final rounded = value.toDouble();
+      return rounded == rounded.roundToDouble()
+          ? rounded.toInt().toString()
+          : rounded.toStringAsFixed(2);
+    }
+    return '0';
+  }
+}

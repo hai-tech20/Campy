@@ -45,6 +45,10 @@ dependencies:
   url_launcher: ^6.3.0
   package_info_plus: ^8.0.2
   http: ^1.2.2
+  firebase_core: ^5.1.0
+  firebase_messaging: ^17.0.1
+  flutter_local_notifications: ^22.3.3
+  app_links: ^7.0.0
 
 dev_dependencies:
   flutter_test:
@@ -73,22 +77,28 @@ flutter:
     - images/badge.png
     - images/name.png
     - images/full_branding.png
-    - images/verificaton-badge.png
+    - images/verification-badge.png
     - public/logos/universities/
 
 flutter_launcher_icons:
   android: true
   ios: true
-  image_path: images/badge.png
+  image_path: images/icon_full.png
   remove_alpha_ios: true
+  # Adaptive icon: the logo stays centred on a clean white background, and the
+  # inset keeps the mark inside Android's safe zone so it never looks small or
+  # off-centre on any launcher shape.
+  adaptive_icon_background: "#FFFFFF"
+  adaptive_icon_foreground: images/icon_foreground.png
+  adaptive_icon_foreground_inset: 14
   web:
     generate: true
-    image_path: images/badge.png
-    background_color: "#F36B21"
+    image_path: images/icon_full.png
+    background_color: "#FFFFFF"
     theme_color: "#F36B21"
   windows:
     generate: true
-    image_path: images/badge.png
+    image_path: images/icon_full.png
 
   # To add assets to your application, add an assets section, like this:
   # assets:

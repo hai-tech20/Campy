@@ -8,6 +8,14 @@ plugins {
     id("dev.flutter.flutter-gradle-plugin")
 }
 
+// Firebase Cloud Messaging needs the Google services plugin, but that plugin
+// fails the build unless a google-services.json is present. Apply it only when
+// the file exists, so the app keeps building today and remote push switches on
+// as soon as the Firebase config is dropped into android/app/.
+if (file("google-services.json").exists()) {
+    apply(plugin = "com.google.gms.google-services")
+}
+
 // Release signing credentials.
 //
 // On Codemagic the values come from the uploaded keystore, which is exposed
@@ -40,7 +48,9 @@ android {
     }
 
     defaultConfig {
-        applicationId = "com.campy.app.campy"
+        // Must match the package name registered in the Firebase console and
+        // the google-services.json that is dropped into android/app/.
+        applicationId = "com.skybuildtechnologies.campy"
         minSdk = flutter.minSdkVersion
         targetSdk = flutter.targetSdkVersion
         versionCode = flutter.versionCode

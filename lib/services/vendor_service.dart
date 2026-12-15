@@ -291,4 +291,44 @@ class VendorService {
       'p_note': note,
     },
   );
+
+  // --- Admin: members & platform analytics --------------------------------
+
+  Future<List<Map<String, dynamic>>> adminSearchProfiles({
+    String? query,
+    int limit = 60,
+  }) async {
+    final rows = await client.rpc(
+      'admin_search_profiles',
+      params: {'p_query': query, 'p_limit': limit},
+    );
+    return [
+      for (final row in (rows as List)) (row as Map).cast<String, dynamic>(),
+    ];
+  }
+
+  /// Grants or removes the Campy verified badge (and official status) on a
+  /// member. The badge then trails their name everywhere they appear.
+  Future<void> setTrustFlags({
+    required String userId,
+    required bool verified,
+    bool systemAccount = false,
+  }) => client.rpc(
+    'set_profile_trust_flags',
+    params: {
+      'target_user_id': userId,
+      'verified': verified,
+      'system_account': systemAccount,
+    },
+  );
+
+  Future<void> adminSetShopStatus(String shopId, String status) => client.rpc(
+    'admin_set_shop_status',
+    params: {'p_shop_id': shopId, 'p_status': status},
+  );
+
+  Future<Map<String, dynamic>> adminPlatformStats() async {
+    final result = await client.rpc('admin_platform_stats');
+    return (result as Map).cast<String, dynamic>();
+  }
 }

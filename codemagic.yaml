@@ -21,14 +21,44 @@ workflows:
       flutter: 3.38.9
       # Gradle 8.14 does not support the image's default JDK 25.
       java: 17
-      # Create this group in Codemagic with two SECURE variables:
+      # Release keystore. Upload it once in Codemagic
+      # (App settings -> Code signing identities) and name the reference
+      # `campy_keystore`. Codemagic then exports CM_KEYSTORE_PATH,
+      # CM_KEYSTORE_PASSWORD, CM_KEY_ALIAS and CM_KEY_PASSWORD, which
+      # android/app/build.gradle.kts already reads for the release build.
+      # Keeping one stable keystore is required for push + Android App Links,
+      # because the APK's SHA-256 fingerprint must match assetlinks.json.
+      android_signing:
+        - campy_keystore
+      # Create this group in Codemagic with three SECURE variables:
       #   SUPABASE_PUBLISHABLE_KEY  - the key from your local dart_defines.json
       #   GITHUB_TOKEN              - a GitHub PAT with "repo" scope
+      #   GOOGLE_SERVICES_JSON      - the full contents of android/app/
+      #                               google-services.json (kept out of the repo
+      #                               so the Firebase keys are never exposed)
       groups:
         - campy_secrets
     scripts:
+      - name: Write google-services.json (Firebase push config)
+        script: |
+          # The Firebase Android config is deliberately not committed. Paste the
+          # whole file into the SECURE `GOOGLE_SERVICES_JSON` variable above.
+          # Without it the build still succeeds, but push notifications are off.
+          if [ -z "$GOOGLE_SERVICES_JSON" ]; then
+            echo "GOOGLE_SERVICES_JSON is not set; building without push support."
+          else
+            printf '%s' "$GOOGLE_SERVICES_JSON" > android/app/google-services.json
+            echo "Wrote android/app/google-services.json."
+          fi
       - name: Get Flutter packages
         script: flutter pub get
+      - name: Print signing certificate fingerprint
+        script: |
+          # Copy the SHA-256 value into web/assetlinks.json so Android can
+          # verify the https://campy.skybuildtechnologies.com App Links.
+          keytool -list -v -keystore "$CM_KEYSTORE_PATH" \
+            -storepass "$CM_KEYSTORE_PASSWORD" -alias "$CM_KEY_ALIAS" \
+            | grep -A2 SHA256 || true
       - name: Build release APK
         script: |
           # "$BUILD_NUMBER" also stamps the APK's version code, so it matches
