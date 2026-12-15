@@ -1,0 +1,32 @@
+workflows:
+  android-release:
+    name: Campy Android release
+    max_build_duration: 60
+    instance_type: linux_x2
+    environment:
+      flutter: stable
+      # No code signing configured: Flutter's template signs release builds
+      # with the debug key, which installs fine for direct download.
+      # The Supabase key lives in the encrypted "campy_secrets" group.
+      groups:
+        - campy_secrets
+    scripts:
+      - name: Get Flutter packages
+        script: flutter pub get
+      - name: Build release APK
+        script: |
+          flutter build apk --release \
+            --dart-define=SUPABASE_PUBLISHABLE_KEY=$SUPABASE_PUBLISHABLE_KEY
+      - name: Name the artifact for a clean download URL
+        script: |
+          mkdir -p build/app/outputs/campy
+          cp build/app/outputs/flutter-apk/app-release.apk \
+             build/app/outputs/campy/campy.apk
+    artifacts:
+      - build/app/outputs/campy/campy.apk
+      - build/app/outputs/flutter-apk/*.apk
+    publishing:
+      github_releases:
+        submit: true
+        name: Campy $BUILD_NUMBER
+        tag: v1.0.$BUILD_NUMBER
