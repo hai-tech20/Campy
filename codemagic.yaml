@@ -7,7 +7,12 @@ workflows:
     # linux_x2 only after enabling billing.
     instance_type: mac_mini_m2
     environment:
-      flutter: stable
+      # Pin to the Flutter version the project was generated with (Gradle 8.14 +
+      # AGP 8.11.1). The latest `stable` requires Gradle >= 9.3.1, which this
+      # project's Android config is not set up for yet.
+      flutter: 3.38.9
+      # Gradle 8.14 does not support the image's default JDK 25.
+      java: 17
       # Create this group in Codemagic with two SECURE variables:
       #   SUPABASE_PUBLISHABLE_KEY  - the key from your local dart_defines.json
       #   GITHUB_TOKEN              - a GitHub PAT with "repo" scope
