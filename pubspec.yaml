@@ -37,7 +37,6 @@ dependencies:
   cupertino_icons: ^1.0.8
   supabase_flutter: ^2.18.5
   image_picker: ^1.2.3
-  image: ^4.13.1
   shared_preferences: ^2.3.3
   flutter_map: ^8.2.2
   latlong2: ^0.9.1
@@ -49,6 +48,12 @@ dependencies:
   firebase_messaging: ^17.0.1
   flutter_local_notifications: ^22.3.3
   app_links: ^7.0.0
+  share_plus: ^12.0.2
+  cached_network_image: ^3.4.1
+  qr_flutter: ^4.1.0
+  mobile_scanner: ^7.5.1
+  pdf: ^3.12.0
+  printing: ^5.14.3
 
 dev_dependencies:
   flutter_test:
@@ -78,6 +83,7 @@ flutter:
     - images/name.png
     - images/full_branding.png
     - images/verification-badge.png
+    - images/brands/
     - public/logos/universities/
 
 flutter_launcher_icons:
@@ -85,12 +91,12 @@ flutter_launcher_icons:
   ios: true
   image_path: images/icon_full.png
   remove_alpha_ios: true
-  # Adaptive icon: the logo stays centred on a clean white background, and the
-  # inset keeps the mark inside Android's safe zone so it never looks small or
-  # off-centre on any launcher shape.
+  # Adaptive icon: the logo stays centred on a clean white background. The
+  # inset keeps the mark well inside Android's safe zone (the inner 66dp of the
+  # 108dp canvas) so the launcher's circular/squircle mask never crops it.
   adaptive_icon_background: "#FFFFFF"
   adaptive_icon_foreground: images/icon_foreground.png
-  adaptive_icon_foreground_inset: 14
+  adaptive_icon_foreground_inset: 24
   web:
     generate: true
     image_path: images/icon_full.png

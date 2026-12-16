@@ -1,0 +1,207 @@
+import 'package:flutter/material.dart';
+import 'package:supabase_flutter/supabase_flutter.dart';
+
+import '../pages/events/event_detail_page.dart';
+import '../services/events_service.dart';
+import 'cached_image.dart';
+
+const _orange = Color(0xFFF36B21);
+const _navy = Color(0xFF172746);
+const _teal = Color(0xFF2E8E86);
+
+/// A horizontal rail of live events on the home page. Each poster opens the
+/// event, where tickets can be bought. Hidden entirely when there are none.
+class HomeEventsRail extends StatefulWidget {
+  const HomeEventsRail({
+    super.key,
+    required this.client,
+    this.universityId,
+  });
+
+  final SupabaseClient client;
+  final String? universityId;
+
+  @override
+  State<HomeEventsRail> createState() => _HomeEventsRailState();
+}
+
+class _HomeEventsRailState extends State<HomeEventsRail> {
+  late final Future<List<CampyEvent>> _events = _load();
+
+  Future<List<CampyEvent>> _load() => EventsService(
+    client: widget.client,
+  ).upcomingEvents(universityId: widget.universityId, limit: 10);
+
+  @override
+  Widget build(BuildContext context) {
+    return FutureBuilder<List<CampyEvent>>(
+      future: _events,
+      builder: (context, snapshot) {
+        final events = snapshot.data ?? const <CampyEvent>[];
+        if (events.isEmpty) return const SizedBox.shrink();
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                Text(
+                  'Events near you',
+                  style: Theme.of(context).textTheme.titleMedium?.copyWith(
+                    fontWeight: FontWeight.w900,
+                    color: _navy,
+                  ),
+                ),
+                const Spacer(),
+                const Icon(Icons.local_activity_rounded, color: _orange, size: 20),
+              ],
+            ),
+            const SizedBox(height: 10),
+            SizedBox(
+              height: 196,
+              child: ListView.separated(
+                scrollDirection: Axis.horizontal,
+                clipBehavior: Clip.none,
+                itemCount: events.length,
+                separatorBuilder: (_, _) => const SizedBox(width: 12),
+                itemBuilder: (context, index) => _EventPosterCard(
+                  client: widget.client,
+                  event: events[index],
+                ),
+              ),
+            ),
+          ],
+        );
+      },
+    );
+  }
+}
+
+class _EventPosterCard extends StatelessWidget {
+  const _EventPosterCard({required this.client, required this.event});
+
+  final SupabaseClient client;
+  final CampyEvent event;
+
+  @override
+  Widget build(BuildContext context) {
+    final poster = eventPosterUrl(client, event.posterPath);
+    return GestureDetector(
+      onTap: () => Navigator.of(context).push<void>(
+        MaterialPageRoute<void>(
+          builder: (_) => EventDetailPage(client: client, event: event),
+        ),
+      ),
+      child: Container(
+        width: 240,
+        clipBehavior: Clip.antiAlias,
+        decoration: BoxDecoration(
+          borderRadius: BorderRadius.circular(18),
+          color: _navy,
+        ),
+        child: Stack(
+          fit: StackFit.expand,
+          children: [
+            if (poster != null)
+              CampyImage(poster, fit: BoxFit.cover, errorWidget: _fallback())
+            else
+              _fallback(),
+            DecoratedBox(
+              decoration: BoxDecoration(
+                gradient: LinearGradient(
+                  begin: Alignment.topCenter,
+                  end: Alignment.bottomCenter,
+                  colors: [
+                    Colors.transparent,
+                    _navy.withValues(alpha: 0.55),
+                    _navy.withValues(alpha: 0.92),
+                  ],
+                  stops: const [0.35, 0.72, 1.0],
+                ),
+              ),
+            ),
+            Positioned(
+              left: 12,
+              top: 12,
+              child: _pill(eventTypeLabel(event.eventType)),
+            ),
+            if (event.soldOut)
+              Positioned(
+                right: 12,
+                top: 12,
+                child: _pill('Sold out', color: const Color(0xFFB5317E)),
+              ),
+            Positioned(
+              left: 14,
+              right: 14,
+              bottom: 12,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(
+                    event.title,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                      color: Colors.white,
+                      fontWeight: FontWeight.w900,
+                      fontSize: 16,
+                      height: 1.15,
+                    ),
+                  ),
+                  const SizedBox(height: 4),
+                  Text(
+                    formatEventDate(event.startsAt),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      color: Colors.white.withValues(alpha: 0.85),
+                      fontWeight: FontWeight.w700,
+                      fontSize: 11.5,
+                    ),
+                  ),
+                  const SizedBox(height: 4),
+                  Text(
+                    '${formatUgx(event.ticketPriceUgx)} · Tap for tickets',
+                    style: const TextStyle(
+                      color: _orange,
+                      fontWeight: FontWeight.w800,
+                      fontSize: 12,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _fallback() => const DecoratedBox(
+    decoration: BoxDecoration(
+      gradient: LinearGradient(
+        begin: Alignment.topLeft,
+        end: Alignment.bottomRight,
+        colors: [_navy, _teal],
+      ),
+    ),
+    child: Icon(Icons.celebration_rounded, color: Colors.white54, size: 48),
+  );
+
+  Widget _pill(String text, {Color color = _orange}) => Container(
+    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+    decoration: BoxDecoration(
+      color: color,
+      borderRadius: BorderRadius.circular(30),
+    ),
+    child: Text(
+      text,
+      style: const TextStyle(
+        color: Colors.white,
+        fontWeight: FontWeight.w800,
+        fontSize: 10.5,
+      ),
+    ),
+  );
+}

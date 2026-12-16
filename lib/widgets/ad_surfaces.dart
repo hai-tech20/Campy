@@ -6,6 +6,7 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../services/ads_service.dart';
 import '../services/storage_service.dart';
+import 'cached_image.dart';
 
 const _orange = Color(0xFFF36B21);
 const _navy = Color(0xFF172746);
@@ -46,10 +47,10 @@ class _SponsoredPill extends StatelessWidget {
 Widget _adImage(SupabaseClient client, ActiveAd ad) {
   final path = ad.imagePath;
   if (path != null && path.isNotEmpty) {
-    return Image.network(
+    return CampyImage(
       StorageService(client: client).publicUrl(path),
       fit: BoxFit.cover,
-      errorBuilder: (context, error, stackTrace) => _adPlaceholder(ad),
+      errorWidget: _adPlaceholder(ad),
     );
   }
   return _adPlaceholder(ad);

@@ -6,6 +6,7 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../../services/storage_service.dart';
 import '../../services/vendor_service.dart';
+import '../../widgets/cached_image.dart';
 import '../admin/admin_hub_page.dart';
 import 'admin_ads_page.dart';
 import 'promotion_wizard_page.dart';
@@ -467,6 +468,19 @@ class _BusinessHubState extends State<BusinessHub> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
+            if (shop.bannerPath != null && shop.bannerPath!.isNotEmpty) ...[
+              ClipRRect(
+                borderRadius: BorderRadius.circular(12),
+                child: AspectRatio(
+                  aspectRatio: 3 / 1,
+                  child: CampyImage(
+                    _storage.publicUrl(shop.bannerPath!),
+                    fit: BoxFit.cover,
+                  ),
+                ),
+              ),
+              const SizedBox(height: 16),
+            ],
             Row(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
@@ -474,7 +488,7 @@ class _BusinessHubState extends State<BusinessHub> {
                   radius: 28,
                   backgroundColor: _orange.withValues(alpha: 0.12),
                   backgroundImage: shop.logoPath != null
-                      ? NetworkImage(_storage.publicUrl(shop.logoPath!))
+                      ? campyImageProvider(_storage.publicUrl(shop.logoPath!))
                       : null,
                   child: shop.logoPath == null
                       ? const Icon(Icons.storefront, color: _orange)

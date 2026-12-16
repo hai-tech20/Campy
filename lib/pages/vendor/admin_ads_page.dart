@@ -3,6 +3,7 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../../services/storage_service.dart';
 import '../../services/vendor_service.dart';
+import '../../widgets/cached_image.dart';
 
 const Color _orange = Color(0xFFF36B21);
 const Color _navy = Color(0xFF172746);
@@ -57,9 +58,13 @@ String _formatDate(String? raw) {
 /// Lists every ad campaign awaiting review and lets a Campy admin approve or
 /// reject it, optionally leaving a note for the vendor.
 class AdminAdsPage extends StatefulWidget {
-  const AdminAdsPage({super.key, required this.client});
+  const AdminAdsPage({super.key, required this.client, this.embedded = false});
 
   final SupabaseClient client;
+
+  /// When true the page is hosted inside another screen (the admin hub), so it
+  /// only renders its body — no app bar or Scaffold of its own.
+  final bool embedded;
 
   @override
   State<AdminAdsPage> createState() => _AdminAdsPageState();
@@ -165,6 +170,8 @@ class _AdminAdsPageState extends State<AdminAdsPage> {
 
   @override
   Widget build(BuildContext context) {
+    final body = _buildBody();
+    if (widget.embedded) return body;
     return Scaffold(
       appBar: AppBar(
         backgroundColor: _navy,
@@ -178,7 +185,7 @@ class _AdminAdsPageState extends State<AdminAdsPage> {
           ),
         ],
       ),
-      body: _buildBody(),
+      body: body,
     );
   }
 
@@ -197,10 +204,13 @@ class _AdminAdsPageState extends State<AdminAdsPage> {
     if (_queue.isEmpty) {
       return _buildEmptyState();
     }
-    return ListView.builder(
-      padding: const EdgeInsets.fromLTRB(16, 16, 16, 32),
-      itemCount: _queue.length,
-      itemBuilder: (context, index) => _buildCard(_queue[index]),
+    return RefreshIndicator(
+      onRefresh: _load,
+      child: ListView.builder(
+        padding: const EdgeInsets.fromLTRB(16, 16, 16, 32),
+        itemCount: _queue.length,
+        itemBuilder: (context, index) => _buildCard(_queue[index]),
+      ),
     );
   }
 
@@ -308,12 +318,12 @@ class _AdminAdsPageState extends State<AdminAdsPage> {
               const SizedBox(height: 12),
               ClipRRect(
                 borderRadius: BorderRadius.circular(12),
-                child: Image.network(
+                child: CampyImage(
                   StorageService(client: widget.client).publicUrl(imagePath),
                   height: 140,
                   width: double.infinity,
                   fit: BoxFit.cover,
-                  errorBuilder: (context, error, stackTrace) => Container(
+                  errorWidget: Container(
                     height: 140,
                     width: double.infinity,
                     color: Colors.black12,

@@ -8,23 +8,31 @@ import 'package:flutter/services.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:latlong2/latlong.dart';
+import 'package:share_plus/share_plus.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
-import 'package:url_launcher/url_launcher.dart';
 
 import 'pages/admin/admin_hub_page.dart';
+import 'pages/events/event_form_page.dart';
+import 'pages/events/upcoming_events_page.dart';
 import 'pages/forgot_password_page.dart';
 import 'pages/register_page.dart';
 import 'pages/vendor/business_hub_page.dart';
+import 'pages/wallet/wallet_page.dart';
 import 'services/ads_service.dart';
 import 'services/app_update_service.dart';
+import 'services/events_service.dart';
 import 'services/places_service.dart';
+import 'services/wallet_service.dart';
 import 'services/push_service.dart';
 import 'services/storage_service.dart';
 import 'services/vendor_service.dart';
 import 'widgets/ad_surfaces.dart';
 import 'widgets/app_install_prompt.dart';
 import 'widgets/app_update_dialog.dart';
+import 'widgets/cached_image.dart';
+import 'widgets/events_rail.dart';
+import 'widgets/payment_ui.dart';
 import 'widgets/place_picker_page.dart';
 import 'widgets/place_suggestion_field.dart';
 import 'widgets/university_logo.dart';
@@ -170,6 +178,7 @@ class _Listing {
     required this.quantityAvailable,
     required this.location,
     required this.condition,
+    this.description = '',
     this.photoUrls = const [],
     this.placeName,
     this.placePosition,
@@ -177,6 +186,7 @@ class _Listing {
     this.isRent = false,
     this.sellerId,
     this.sellerName,
+    this.universityId,
   });
 
   final String id;
@@ -187,6 +197,7 @@ class _Listing {
   final int quantityAvailable;
   final String location;
   final String condition;
+  final String description;
   final List<String> photoUrls;
   final String? placeName;
   final String? placePosition;
@@ -194,6 +205,9 @@ class _Listing {
   final bool isRent;
   final String? sellerId;
   final String? sellerName;
+
+  /// Campus the listing was posted from. Used to rank the home feed.
+  final String? universityId;
 
   String get priceLabel {
     if (isRent) return 'For rent · UGX ${_formatUgx(priceUgx)}';
@@ -225,12 +239,14 @@ class _Listing {
     'quantity': quantityAvailable,
     'location': location,
     'condition': condition,
+    'description': description,
     'photos': photoUrls,
     'place_name': placeName,
     'place_position': placePosition,
     'place_note': placeNote,
     'seller_id': sellerId,
     'seller_name': sellerName,
+    'university_id': universityId,
   };
 
   static _Listing fromCacheJson(Map<String, dynamic> json) => _Listing(
@@ -243,6 +259,7 @@ class _Listing {
     quantityAvailable: (json['quantity'] as num?)?.toInt() ?? 1,
     location: json['location'] as String? ?? 'Campus pickup',
     condition: json['condition'] as String? ?? 'good',
+    description: json['description'] as String? ?? '',
     photoUrls:
         (json['photos'] as List?)?.whereType<String>().toList(growable: false) ??
         const [],
@@ -251,6 +268,7 @@ class _Listing {
     placeNote: json['place_note'] as String?,
     sellerId: json['seller_id'] as String?,
     sellerName: json['seller_name'] as String?,
+    universityId: json['university_id'] as String?,
   );
 }
 
@@ -258,6 +276,21 @@ String _formatUgx(int value) => value.toString().replaceAllMapped(
   RegExp(r'\B(?=(\d{3})+(?!\d))'),
   (_) => ',',
 );
+
+/// Turns the stored item-condition token into a human label.
+String _conditionLabel(String condition) {
+  switch (condition) {
+    case 'new':
+      return 'New';
+    case 'like_new':
+      return 'Like new';
+    case 'fair':
+      return 'Fair';
+    case 'good':
+    default:
+      return 'Good';
+  }
+}
 
 /// What a member's public profile loads: their live listings, storefront name
 /// and rating summary.
@@ -267,12 +300,16 @@ class _ProfileContent {
     required this.shopName,
     required this.ratingAvg,
     required this.ratingCount,
+    this.shopBannerUrl,
   });
 
   final List<_Listing> listings;
   final String? shopName;
   final double ratingAvg;
   final int ratingCount;
+
+  /// Public URL of the seller's shop banner, if they set one.
+  final String? shopBannerUrl;
 }
 
 /// Outcome of loading saved listings: the ones still available, and the ids
@@ -285,6 +322,28 @@ class _SavedListingsResult {
 
   final List<_Listing> available;
   final List<String> unavailableIds;
+}
+
+/// A listing gathered into the cart, with the quantity the member picked.
+class _CartItem {
+  _CartItem({required this.listing, required this.quantity});
+
+  final _Listing listing;
+  int quantity;
+
+  int get subtotalUgx => listing.isFree ? 0 : listing.priceUgx * quantity;
+
+  Map<String, dynamic> toJson() => {
+    'listing': listing.toCacheJson(),
+    'quantity': quantity,
+  };
+
+  static _CartItem fromJson(Map<String, dynamic> json) => _CartItem(
+    listing: _Listing.fromCacheJson(
+      (json['listing'] as Map).cast<String, dynamic>(),
+    ),
+    quantity: (json['quantity'] as num?)?.toInt() ?? 1,
+  );
 }
 
 String _themeModeLabel(ThemeMode mode) => switch (mode) {
@@ -355,7 +414,8 @@ class _CampyHomeState extends State<CampyHome> {
   ];
   int _selectedTab = 0;
   String _selectedCategory = 'All';
-  String _campusFilter = 'My campus';
+  String _campusFilter = 'For you';
+  final Map<String, LatLng> _campusCenters = {};
   String _draftUniversityName = '';
   bool _editingUniversity = false;
   int _unreadMessages = 0;
@@ -386,6 +446,7 @@ class _CampyHomeState extends State<CampyHome> {
   late final PlacesService _places = PlacesService(client: widget.client);
   String? _myUniversityId;
   String _myUniversityName = '';
+  UniversityEntry? _myUniversityEntry;
   LatLng? _myUniversityCenter;
   bool _accountTypePrompting = false;
   String? _myPhotoPath;
@@ -397,7 +458,21 @@ class _CampyHomeState extends State<CampyHome> {
   String? _officialUserId;
   List<ActiveAd> _featuredAds = const [];
 
+  /// The signed-in member's own live listings, shown on their profile.
+  List<_Listing> _myListings = const [];
+  bool _loadingMyListings = false;
+
+  /// Items the member has gathered to request together, keyed by listing id.
+  final _cart = <String, _CartItem>{};
+
+  /// Last-known unread alert count per account id, so the profile can show a
+  /// bubble for accounts the member is not currently signed in to.
+  Map<String, int> _accountUnread = const {};
+
   StorageService get _storage => StorageService(client: widget.client!);
+
+  int get _cartCount =>
+      _cart.values.fold(0, (total, item) => total + item.quantity);
 
   static const Map<String, String> _categorySlugs = {
     'Books': 'textbooks',
@@ -426,6 +501,8 @@ class _CampyHomeState extends State<CampyHome> {
     CampyPush.onOpenPath = _handleDeepLinkPath;
     unawaited(_loadCachedFeed());
     unawaited(_checkForAppUpdate());
+    unawaited(_loadCart());
+    unawaited(_loadAccountUnread());
     final client = widget.client;
     final userId = client?.auth.currentUser?.id;
     if (client != null) {
@@ -439,6 +516,8 @@ class _CampyHomeState extends State<CampyHome> {
       _subscribeToNotifications(userId);
       unawaited(CampyPush.syncToken(userId));
       unawaited(_loadMyCampus());
+      unawaited(_loadMyListings());
+      unawaited(_rememberAccount());
       WidgetsBinding.instance.addPostFrameCallback((_) async {
         await _maybePromptAccountType();
         if (!mounted) return;
@@ -462,12 +541,14 @@ class _CampyHomeState extends State<CampyHome> {
           _unreadNotifications = 0;
           _myUniversityId = null;
           _myUniversityName = '';
+          _myUniversityEntry = null;
           _myUniversityCenter = null;
           _myPhotoPath = null;
           _myName = null;
           _myAccountType = null;
           _myShopId = null;
           _myShopName = null;
+          _myListings = const [];
           _selectedTab = 0;
         });
         // The feed stays browsable after signing out; reload it as a guest.
@@ -479,6 +560,8 @@ class _CampyHomeState extends State<CampyHome> {
         unawaited(CampyPush.syncToken(nextUserId));
         unawaited(_loadListings());
         unawaited(_loadMyCampus());
+        unawaited(_loadMyListings());
+        unawaited(_rememberAccount());
         unawaited(_loadFeaturedAds());
         unawaited(_loadWantedPosts());
         unawaited(_maybePromptAccountType());
@@ -701,18 +784,17 @@ class _CampyHomeState extends State<CampyHome> {
     return 'A student';
   }
 
-  void _shareListing(_Listing listing) {
+  /// The formatted listing line shared to other apps and to Campy chats.
+  String _listingShareText(_Listing listing) {
     final seller = listing.sellerName?.trim();
     final from = (seller != null && seller.isNotEmpty) ? ' from $seller' : '';
-    final text =
-        'Check out "${listing.title}" — ${listing.priceLabel}$from at '
+    return 'Check out "${listing.title}" — ${listing.priceLabel}$from at '
         '${listing.meetupLabel}, on Campy. Grab it before it\'s gone: '
         '${_listingShareUrl(listing.id)}';
-    _openShareSheet(
-      title: listing.title,
-      text: text,
-      url: _listingShareUrl(listing.id),
-    );
+  }
+
+  void _shareListing(_Listing listing) {
+    _openSystemShare(title: listing.title, text: _listingShareText(listing));
   }
 
   void _shareProfile() {
@@ -724,35 +806,26 @@ class _CampyHomeState extends State<CampyHome> {
     final at = _myUniversityName.trim().isNotEmpty
         ? ' at $_myUniversityName'
         : '';
-    _openShareSheet(
+    _openSystemShare(
       title: '$_myDisplayName on Campy',
       text:
           'Check out $_myDisplayName$at on Campy — buy, sell and connect '
           'on campus. ${_profileShareUrl(user.id)}',
-      url: _profileShareUrl(user.id),
     );
   }
 
-  void _openShareSheet({
+  /// Opens the device's native share sheet (Android Sharesheet / iOS share
+  /// sheet) with the message and its link kept together in one payload, so
+  /// every installed app appears with its own real icon.
+  Future<void> _openSystemShare({
     required String title,
     required String text,
-    required String url,
-  }) {
-    final client = widget.client;
-    showModalBottomSheet<void>(
-      context: context,
-      isScrollControlled: true,
-      useSafeArea: true,
-      backgroundColor: Theme.of(context).colorScheme.surface,
-      builder: (context) => _ShareSheet(
-        title: title,
-        text: text,
-        url: url,
-        onSendInChat: (client == null || client.auth.currentUser == null)
-            ? null
-            : () => _shareToChat(text),
-      ),
-    );
+  }) async {
+    try {
+      await SharePlus.instance.share(ShareParams(text: text, subject: title));
+    } catch (_) {
+      if (mounted) _showMessage('Could not open the share sheet.');
+    }
   }
 
   /// Drops a share link into one of the member's existing Campy chats.
@@ -852,12 +925,11 @@ class _CampyHomeState extends State<CampyHome> {
           verified: profile['is_verified'] as bool? ?? false,
           isOfficial: profile['is_system_account'] as bool? ?? false,
           load: () => _loadProfileContent(userId),
-          onShare: () => _openShareSheet(
+          onShare: () => _openSystemShare(
             title: '$name on Campy',
             text:
                 'Check out $name on Campy — buy, sell and connect on campus. '
                 '${_profileShareUrl(userId)}',
-            url: _profileShareUrl(userId),
           ),
           onMessage: () => _startDirectConversation(userId, name),
           onOpenListing: _openListingById,
@@ -970,55 +1042,57 @@ class _CampyHomeState extends State<CampyHome> {
     try {
       final profile = await client
           .from('profiles')
-          .select('university_id,photo_url,account_type,name')
+          .select(
+            'university_id,university_name,photo_url,account_type,name',
+          )
           .eq('id', user.id)
           .maybeSingle();
       final universityId = profile?['university_id'] as String?;
+      final storedName = (profile?['university_name'] as String?)?.trim() ?? '';
       final photoPath = profile?['photo_url'] as String?;
       final accountType = profile?['account_type'] as String?;
       final displayName = profile?['name'] as String?;
-      if (universityId == null) {
-        if (mounted) {
-          setState(() {
-            _myUniversityId = null;
-            _myUniversityName = '';
-            _myUniversityCenter = null;
-            _myPhotoPath = photoPath;
-            _myAccountType = accountType;
-            _myName = displayName;
-          });
-        }
-        unawaited(_loadFeaturedAds());
-        return;
+
+      // A free-text institution (no directory match, so no university_id) is
+      // still part of the profile — carry its stored name through.
+      var name = storedName;
+      double? latitude;
+      double? longitude;
+
+      if (universityId != null) {
+        final university = await client
+            .from('universities')
+            .select('name,latitude,longitude')
+            .eq('id', universityId)
+            .maybeSingle();
+        final dbName = (university?['name'] as String?)?.trim();
+        if (dbName != null && dbName.isNotEmpty) name = dbName;
+        latitude = (university?['latitude'] as num?)?.toDouble();
+        longitude = (university?['longitude'] as num?)?.toDouble();
       }
 
-      final university = await client
-          .from('universities')
-          .select('name,latitude,longitude')
-          .eq('id', universityId)
-          .maybeSingle();
-      final name = university?['name'] as String? ?? '';
-      var latitude = (university?['latitude'] as num?)?.toDouble();
-      var longitude = (university?['longitude'] as num?)?.toDouble();
-
-      // Fall back to the bundled directory when the campus pin is unset.
-      if ((latitude == null || longitude == null) && name.isNotEmpty) {
-        final directory = await _universityDirectory;
-        for (final entry in directory) {
-          if (entry.name.toLowerCase() == name.toLowerCase() &&
-              entry.latitude != null &&
-              entry.longitude != null) {
-            latitude = entry.latitude;
-            longitude = entry.longitude;
+      // Match the saved institution against the bundled directory for its logo
+      // and, when the campus pin is unset, for its map coordinates.
+      final directory = await _universityDirectory;
+      UniversityEntry? entry;
+      if (name.isNotEmpty) {
+        for (final candidate in directory) {
+          if (candidate.name.toLowerCase() == name.toLowerCase()) {
+            entry = candidate;
             break;
           }
         }
+      }
+      if ((latitude == null || longitude == null) && entry != null) {
+        latitude = entry.latitude;
+        longitude = entry.longitude;
       }
 
       if (!mounted) return;
       setState(() {
         _myUniversityId = universityId;
         _myUniversityName = name;
+        _myUniversityEntry = entry;
         _myPhotoPath = photoPath;
         _myName = displayName;
         _myAccountType = accountType;
@@ -1093,6 +1167,314 @@ class _CampyHomeState extends State<CampyHome> {
     } catch (_) {
       // A member who has not opened a store simply has none.
     }
+  }
+
+  /// Loads the caller's own live listings so they appear on their profile.
+  Future<void> _loadMyListings() async {
+    final client = widget.client;
+    final userId = client?.auth.currentUser?.id;
+    if (client == null || userId == null) {
+      if (mounted) setState(() => _myListings = const []);
+      return;
+    }
+    setState(() => _loadingMyListings = true);
+    try {
+      final content = await _loadProfileContent(userId);
+      if (!mounted) return;
+      setState(() {
+        _myListings = content.listings;
+        _loadingMyListings = false;
+      });
+    } catch (_) {
+      if (!mounted) return;
+      setState(() => _loadingMyListings = false);
+    }
+  }
+
+  // --- Cart ---------------------------------------------------------------
+
+  static const _cartPrefsKey = 'campy_cart_v1';
+
+  /// Restores a cart saved on a previous run.
+  Future<void> _loadCart() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final raw = prefs.getString(_cartPrefsKey);
+      if (raw == null || raw.isEmpty) return;
+      final decoded = jsonDecode(raw);
+      if (decoded is! List) return;
+      final items = <String, _CartItem>{};
+      for (final entry in decoded) {
+        if (entry is! Map) continue;
+        final item = _CartItem.fromJson(entry.cast<String, dynamic>());
+        if (item.listing.id.isEmpty) continue;
+        items[item.listing.id] = item;
+      }
+      if (!mounted) return;
+      setState(() {
+        _cart
+          ..clear()
+          ..addAll(items);
+      });
+    } catch (_) {
+      // A corrupt cart is simply discarded.
+    }
+  }
+
+  Future<void> _saveCart() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(
+        _cartPrefsKey,
+        jsonEncode([for (final item in _cart.values) item.toJson()]),
+      );
+    } catch (_) {
+      // Persistence is best-effort; the in-session cart still works.
+    }
+  }
+
+  void _addToCart(_Listing listing, int quantity) {
+    setState(() {
+      final existing = _cart[listing.id];
+      if (existing == null) {
+        _cart[listing.id] = _CartItem(listing: listing, quantity: quantity);
+      } else {
+        existing.quantity = (existing.quantity + quantity).clamp(
+          1,
+          listing.quantityAvailable,
+        );
+      }
+    });
+    unawaited(_saveCart());
+    _showMessage('Added to cart.');
+  }
+
+  void _setCartQuantity(String listingId, int quantity) {
+    final item = _cart[listingId];
+    if (item == null) return;
+    setState(() {
+      if (quantity <= 0) {
+        _cart.remove(listingId);
+      } else {
+        item.quantity = quantity.clamp(1, item.listing.quantityAvailable);
+      }
+    });
+    unawaited(_saveCart());
+  }
+
+  void _removeFromCart(String listingId) {
+    setState(() => _cart.remove(listingId));
+    unawaited(_saveCart());
+  }
+
+  Future<void> _openCart() async {
+    await Navigator.of(context).push<void>(
+      MaterialPageRoute<void>(
+        builder: (_) => _CartPage(
+          items: _cart.values.toList(),
+          onQuantityChanged: _setCartQuantity,
+          onRemove: _removeFromCart,
+          onOpenListing: _openListingById,
+          onCheckout: _checkoutCart,
+        ),
+      ),
+    );
+    if (mounted) setState(() {});
+  }
+
+  /// Sends a purchase request for every line in the cart, then empties it.
+  Future<void> _checkoutCart() async {
+    final client = widget.client;
+    if (client == null) {
+      _showMessage('Sign-in configuration is missing from this build.');
+      return;
+    }
+    if (client.auth.currentUser == null) {
+      Navigator.of(context).pop();
+      unawaited(_promptSignIn());
+      return;
+    }
+    final items = _cart.values.toList();
+    if (items.isEmpty) return;
+    final paid = items.where((item) => item.subtotalUgx > 0).toList();
+    final free = items.where((item) => item.subtotalUgx <= 0).toList();
+    final total = paid.fold<int>(0, (sum, item) => sum + item.subtotalUgx);
+    PaymentSelection? selection;
+    String? pin;
+    if (paid.isNotEmpty) {
+      selection = await showPaymentMethodSheet(
+        context,
+        client: client,
+        amountUgx: total,
+        title: paid.length == 1 ? paid.first.listing.title : 'Your cart',
+      );
+      if (selection == null || !mounted) return;
+      if (selection.method == PaymentMethod.wallet) {
+        final ready = await ensureWalletPin(context, client: client);
+        if (!ready || !mounted) return;
+        pin = await promptWalletPin(
+          context,
+          client: client,
+          purpose: 'Pay for your cart',
+          amountUgx: total,
+        );
+        if (pin == null || !mounted) return;
+      }
+    }
+    final payments = PaymentsService(client: client);
+    var sent = 0;
+    final failures = <String>[];
+    final doneIds = <String>[];
+    for (final item in free) {
+      try {
+        await client.rpc(
+          'create_purchase_request',
+          params: {
+            'p_listing_id': item.listing.id,
+            'p_quantity': item.quantity,
+          },
+        );
+        sent++;
+        doneIds.add(item.listing.id);
+      } catch (_) {
+        failures.add(item.listing.title);
+      }
+    }
+    for (final item in paid) {
+      try {
+        if (selection!.method == PaymentMethod.wallet) {
+          await payments.payListingWithWallet(
+            listingId: item.listing.id,
+            quantity: item.quantity,
+            pin: pin!,
+          );
+        } else {
+          await payments.payListingWithMomo(
+            listingId: item.listing.id,
+            quantity: item.quantity,
+            phone: selection.phone,
+            reference: 'ORDER-${item.listing.id}',
+            amountUgx: item.subtotalUgx,
+          );
+        }
+        sent++;
+        doneIds.add(item.listing.id);
+      } on PaymentDeclinedException catch (error) {
+        failures.add('${item.listing.title} (${error.message})');
+      } catch (_) {
+        failures.add(item.listing.title);
+      }
+    }
+    if (!mounted) return;
+    setState(() {
+      for (final id in doneIds) {
+        _cart.remove(id);
+      }
+    });
+    unawaited(_saveCart());
+    unawaited(_loadListings());
+    if (failures.isEmpty) {
+      Navigator.of(context).pop();
+      _showMessage(
+        sent == 1
+            ? 'Payment received. The seller has been notified.'
+            : '$sent payments received. The sellers have been notified.',
+      );
+    } else {
+      _showMessage(
+        'Paid $sent. Still in your cart: ${failures.join(', ')}.',
+        isError: true,
+      );
+    }
+  }
+
+  // --- Accounts -----------------------------------------------------------
+
+  static const _accountsPrefKey = 'campy_accounts_v1';
+  static const _accountUnreadPrefKey = 'campy_account_unread_v1';
+
+  /// Restores the per-account unread counts saved on a previous run.
+  Future<void> _loadAccountUnread() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final raw = prefs.getString(_accountUnreadPrefKey);
+      if (raw == null || raw.isEmpty) return;
+      final decoded = jsonDecode(raw);
+      if (decoded is! Map) return;
+      if (!mounted) return;
+      setState(() {
+        _accountUnread = {
+          for (final entry in decoded.entries)
+            entry.key as String: (entry.value as num?)?.toInt() ?? 0,
+        };
+      });
+    } catch (_) {
+      // A corrupt store is simply ignored.
+    }
+  }
+
+  /// Records the signed-in account (id + email) so it can be switched back to.
+  Future<void> _rememberAccount() async {
+    final user = widget.client?.auth.currentUser;
+    if (user == null) return;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final raw = prefs.getString(_accountsPrefKey);
+      final list = <Map<String, dynamic>>[];
+      if (raw != null && raw.isNotEmpty) {
+        final decoded = jsonDecode(raw);
+        if (decoded is List) {
+          for (final entry in decoded) {
+            if (entry is Map) list.add(entry.cast<String, dynamic>());
+          }
+        }
+      }
+      list.removeWhere((entry) => entry['id'] == user.id);
+      list.insert(0, {'id': user.id, 'email': user.email ?? ''});
+      await prefs.setString(_accountsPrefKey, jsonEncode(list));
+    } catch (_) {
+      // Remembering accounts is best-effort.
+    }
+  }
+
+  /// The accounts seen on this device, most-recent first.
+  Future<List<Map<String, dynamic>>> _savedAccounts() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final raw = prefs.getString(_accountsPrefKey);
+      if (raw == null || raw.isEmpty) return const [];
+      final decoded = jsonDecode(raw);
+      if (decoded is! List) return const [];
+      return [
+        for (final entry in decoded)
+          if (entry is Map) entry.cast<String, dynamic>(),
+      ];
+    } catch (_) {
+      return const [];
+    }
+  }
+
+  /// Saves the current account's unread alert count for the profile bubble.
+  Future<void> _persistUnread(int unread) async {
+    final user = widget.client?.auth.currentUser;
+    if (user == null) return;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final next = {..._accountUnread, user.id: unread};
+      await prefs.setString(_accountUnreadPrefKey, jsonEncode(next));
+    } catch (_) {
+      // Best-effort only.
+    }
+  }
+
+  /// Unread alerts from every known account, used for the profile bubble.
+  int get _totalAccountUnread {
+    final current = widget.client?.auth.currentUser?.id;
+    var total = _unreadNotifications;
+    _accountUnread.forEach((id, count) {
+      if (id != current) total += count;
+    });
+    return total;
   }
 
   /// Loads the member's saved listing ids from the server.
@@ -1366,7 +1748,7 @@ class _CampyHomeState extends State<CampyHome> {
     final rows = await client
         .from('listings')
         .select(
-          'id,title,price,is_free,is_rent,item_condition,pickup_location,quantity_available,category_id,place_position,place_note,seller_id,places(name),listing_photos(storage_path,sort_order)',
+          'id,title,description,price,is_free,is_rent,item_condition,pickup_location,quantity_available,category_id,place_position,place_note,seller_id,places(name),listing_photos(storage_path,sort_order)',
         )
         .inFilter('id', savedIds);
     final sellerNames = await _fetchSellerNames(
@@ -1417,7 +1799,7 @@ class _CampyHomeState extends State<CampyHome> {
     final rows = await client
         .from('listings')
         .select(
-          'id,title,price,is_free,is_rent,item_condition,pickup_location,quantity_available,category_id,place_position,place_note,seller_id,places(name),listing_photos(storage_path,sort_order)',
+          'id,title,description,price,is_free,is_rent,item_condition,pickup_location,quantity_available,category_id,place_position,place_note,seller_id,places(name),listing_photos(storage_path,sort_order)',
         )
         .eq('seller_id', userId)
         .eq('status', 'active')
@@ -1436,15 +1818,20 @@ class _CampyHomeState extends State<CampyHome> {
         .where((listing) => listing.quantityAvailable > 0)
         .toList();
     String? shopName;
+    String? shopBannerUrl;
     double ratingAvg = 0;
     var ratingCount = 0;
     try {
       final shop = await client
           .from('vendor_shops')
-          .select('name')
+          .select('name,banner_path')
           .eq('owner_id', userId)
           .maybeSingle();
       shopName = shop?['name'] as String?;
+      final bannerPath = shop?['banner_path'] as String?;
+      if (bannerPath != null && bannerPath.isNotEmpty) {
+        shopBannerUrl = StorageService(client: client).publicUrl(bannerPath);
+      }
     } catch (_) {
       // A member without a storefront simply has none.
     }
@@ -1464,6 +1851,7 @@ class _CampyHomeState extends State<CampyHome> {
       shopName: shopName,
       ratingAvg: ratingAvg,
       ratingCount: ratingCount,
+      shopBannerUrl: shopBannerUrl,
     );
   }
 
@@ -1515,12 +1903,13 @@ class _CampyHomeState extends State<CampyHome> {
                 .where((row) => row['kind'] == 'new_message')
                 .length;
           });
+          unawaited(_persistUnread(unread.length));
         });
   }
 
   List<_Listing> get _visibleListings {
     final query = _searchController.text.trim().toLowerCase();
-    return _listings.where((listing) {
+    final matched = _listings.where((listing) {
       final categoryMatches =
           _selectedCategory == 'All' || listing.category == _selectedCategory;
       final queryMatches =
@@ -1528,6 +1917,62 @@ class _CampyHomeState extends State<CampyHome> {
           '${listing.title} ${listing.category}'.toLowerCase().contains(query);
       return categoryMatches && queryMatches;
     }).toList();
+    return _arrangeFeed(matched);
+  }
+
+  /// Home feed order. Nearby campuses stay at the top. Listings from farther
+  /// campuses stay in the same feed, one of them dropped in after every few
+  /// nearby ones so the page still feels like a for-you feed.
+  List<_Listing> _arrangeFeed(List<_Listing> listings) {
+    if (_campusFilter == 'Everywhere') return listings;
+    final origin = _myUniversityCenter;
+    final myId = _myUniversityId;
+    if (origin == null && myId == null) return listings;
+
+    const nearbyKm = 35.0;
+    final distance = const Distance();
+    double? kmOf(_Listing listing) {
+      if (listing.universityId != null && listing.universityId == myId) {
+        return 0;
+      }
+      final campus = listing.universityId == null
+          ? null
+          : _campusCenters[listing.universityId!];
+      if (origin == null || campus == null) return null;
+      return distance.as(LengthUnit.Kilometer, origin, campus);
+    }
+
+    final near = <_Listing>[];
+    final far = <_Listing>[];
+    for (final listing in listings) {
+      final km = kmOf(listing);
+      if (km != null && km <= nearbyKm) {
+        near.add(listing);
+      } else {
+        far.add(listing);
+      }
+    }
+    near.sort((a, b) {
+      final left = kmOf(a) ?? nearbyKm;
+      final right = kmOf(b) ?? nearbyKm;
+      return left.compareTo(right);
+    });
+    if (_campusFilter == 'Nearby campuses') return near;
+
+    final mixed = <_Listing>[];
+    var nearIndex = 0;
+    var farIndex = 0;
+    while (nearIndex < near.length || farIndex < far.length) {
+      for (var step = 0; step < 4 && nearIndex < near.length; step++) {
+        mixed.add(near[nearIndex++]);
+      }
+      if (farIndex < far.length) mixed.add(far[farIndex++]);
+      if (nearIndex >= near.length) {
+        mixed.addAll(far.skip(farIndex));
+        break;
+      }
+    }
+    return mixed;
   }
 
   Future<void> _loadListings() async {
@@ -1548,17 +1993,36 @@ class _CampyHomeState extends State<CampyHome> {
       final rows = await client
           .from('listings')
           .select(
-            'id,title,price,is_free,is_rent,item_condition,pickup_location,quantity_available,category_id,place_position,place_note,seller_id,places(name),listing_photos(storage_path,sort_order)',
+            'id,title,description,price,is_free,is_rent,item_condition,pickup_location,quantity_available,category_id,place_position,place_note,seller_id,university_id,places(name),listing_photos(storage_path,sort_order)',
           )
           .eq('status', 'active')
           .gt('quantity_available', 0)
           .order('created_at', ascending: false);
+      final centers = <String, LatLng>{};
+      try {
+        final campusRows = await client
+            .from('universities')
+            .select('id,latitude,longitude');
+        for (final campus in campusRows) {
+          final lat = (campus['latitude'] as num?)?.toDouble();
+          final lng = (campus['longitude'] as num?)?.toDouble();
+          final id = campus['id'] as String?;
+          if (id != null && lat != null && lng != null) {
+            centers[id] = LatLng(lat, lng);
+          }
+        }
+      } catch (_) {
+        // Campus pins are only used to rank the feed. Listings still load.
+      }
       final sellerNames = await _fetchSellerNames(
         rows.map((row) => row['seller_id'] as String?).whereType<String>(),
       );
       if (!mounted) return;
       setState(() {
         _isLoadingListings = false;
+        _campusCenters
+          ..clear()
+          ..addAll(centers);
         _listings
           ..clear()
           ..addAll(
@@ -1761,6 +2225,7 @@ class _CampyHomeState extends State<CampyHome> {
       quantityAvailable: (row['quantity_available'] as num?)?.toInt() ?? 1,
       location: row['pickup_location'] as String? ?? 'Campus pickup',
       condition: row['item_condition'] as String? ?? 'good',
+      description: row['description'] as String? ?? '',
       photoUrls: [
         if (client != null)
           for (final path in photoPaths)
@@ -1771,6 +2236,7 @@ class _CampyHomeState extends State<CampyHome> {
       placeNote: row['place_note'] as String?,
       sellerId: sellerId,
       sellerName: sellerId == null ? null : sellerNames[sellerId],
+      universityId: row['university_id'] as String?,
     );
   }
 
@@ -1786,16 +2252,60 @@ class _CampyHomeState extends State<CampyHome> {
       unawaited(_promptSignIn());
       return;
     }
+    final total = listing.isFree ? 0 : listing.priceUgx * quantity;
     try {
-      await client.rpc(
-        'create_purchase_request',
-        params: {'p_listing_id': listing.id, 'p_quantity': quantity},
-      );
+      if (total <= 0) {
+        await client.rpc(
+          'create_purchase_request',
+          params: {'p_listing_id': listing.id, 'p_quantity': quantity},
+        );
+      } else {
+        final selection = await showPaymentMethodSheet(
+          context,
+          client: client,
+          amountUgx: total,
+          title: listing.title,
+        );
+        if (selection == null || !mounted) return;
+        final payments = PaymentsService(client: client);
+        if (selection.method == PaymentMethod.wallet) {
+          final ready = await ensureWalletPin(context, client: client);
+          if (!ready || !mounted) return;
+          final pin = await promptWalletPin(
+            context,
+            client: client,
+            purpose: listing.category == 'Tutoring'
+                ? 'Pay your tutor'
+                : 'Pay for ${listing.title}',
+            amountUgx: total,
+          );
+          if (pin == null || !mounted) return;
+          await payments.payListingWithWallet(
+            listingId: listing.id,
+            quantity: quantity,
+            pin: pin,
+          );
+        } else {
+          await payments.payListingWithMomo(
+            listingId: listing.id,
+            quantity: quantity,
+            phone: selection.phone,
+            reference: 'ORDER-${listing.id}',
+            amountUgx: total,
+          );
+        }
+      }
       if (mounted) {
         Navigator.of(context).pop();
-        _showMessage('Request sent. The seller has been notified.');
+        _showMessage(
+          total <= 0
+              ? 'Request sent. The seller has been notified.'
+              : 'Payment received. The seller has been notified.',
+        );
         await _loadListings();
       }
+    } on PaymentDeclinedException catch (error) {
+      if (mounted) _showMessage(error.message, isError: true);
     } on PostgrestException catch (error) {
       if (mounted) _showMessage(error.message);
     } catch (_) {
@@ -1942,6 +2452,10 @@ class _CampyHomeState extends State<CampyHome> {
       builder: (context) => _PurchaseSheet(
         listing: listing,
         onConfirm: (quantity) => _requestPurchase(listing, quantity),
+        onAddToCart: (quantity) => _addToCart(listing, quantity),
+        onSendInChat: widget.client?.auth.currentUser == null
+            ? null
+            : () => _shareToChat(_listingShareText(listing)),
       ),
     );
   }
@@ -1980,7 +2494,7 @@ class _CampyHomeState extends State<CampyHome> {
       final row = await client
           .from('listings')
           .select(
-            'id,title,price,is_free,is_rent,item_condition,pickup_location,quantity_available,category_id,place_position,place_note,seller_id,places(name),listing_photos(storage_path,sort_order)',
+            'id,title,description,price,is_free,is_rent,item_condition,pickup_location,quantity_available,category_id,place_position,place_note,seller_id,places(name),listing_photos(storage_path,sort_order)',
           )
           .eq('id', listingId)
           .maybeSingle();
@@ -2204,7 +2718,7 @@ class _CampyHomeState extends State<CampyHome> {
     }
   }
 
-  void _openEmailAuth() {
+  void _openEmailAuth({String? initialEmail}) {
     final client = widget.client;
     if (client == null) {
       _showMessage('Sign-in configuration is missing from this build.');
@@ -2215,7 +2729,8 @@ class _CampyHomeState extends State<CampyHome> {
       isScrollControlled: true,
       useSafeArea: true,
       backgroundColor: Theme.of(context).colorScheme.surface,
-      builder: (context) => _EmailAuthSheet(client: client),
+      builder: (context) =>
+          _EmailAuthSheet(client: client, initialEmail: initialEmail),
     );
   }
 
@@ -2269,6 +2784,76 @@ class _CampyHomeState extends State<CampyHome> {
     }
     Navigator.of(context).push<void>(
       MaterialPageRoute<void>(builder: (_) => RegisterPage(client: client)),
+    );
+  }
+
+  /// Opens account settings: appearance (theme) and account switching.
+  Future<void> _openAccountSettings() async {
+    final user = widget.client?.auth.currentUser;
+    await Navigator.of(context).push<void>(
+      MaterialPageRoute<void>(
+        builder: (_) => _AccountSettingsPage(
+          themeMode: widget.themeMode,
+          onThemeModeChanged: widget.onThemeModeChanged,
+          currentUserId: user?.id,
+          currentEmail: user?.email ?? '',
+          unreadByAccount: _accountUnread,
+          currentUnread: _unreadNotifications,
+          loadAccounts: _savedAccounts,
+          onSwitchAccount: _switchAccount,
+          onAddAccount: () {
+            Navigator.of(context).pop();
+            _openRegister();
+          },
+          onSignOut: () => widget.client?.auth.signOut(),
+        ),
+      ),
+    );
+  }
+
+  /// Signs out of the current account and offers sign-in for another one.
+  Future<void> _switchAccount(String email) async {
+    await widget.client?.auth.signOut();
+    if (!mounted) return;
+    _openEmailAuth(initialEmail: email);
+  }
+
+  /// Opens the wallet: money earned across products, events, tutoring, rentals.
+  void _openWallet() {
+    final client = widget.client;
+    if (client == null || client.auth.currentUser == null) {
+      _showMessage('Sign in to see your wallet.');
+      _openEmailAuth();
+      return;
+    }
+    Navigator.of(context).push<void>(
+      MaterialPageRoute<void>(builder: (_) => WalletPage(client: client)),
+    );
+  }
+
+  /// Opens the buyer's "Upcoming events" (their tickets).
+  void _openUpcomingEvents() {
+    final client = widget.client;
+    if (client == null || client.auth.currentUser == null) {
+      _showMessage('Sign in to see your tickets.');
+      _openEmailAuth();
+      return;
+    }
+    Navigator.of(context).push<void>(
+      MaterialPageRoute<void>(builder: (_) => BuyerUpcomingEventsPage(client: client)),
+    );
+  }
+
+  /// Opens the host's "Upcoming events" (sales monitoring + QR scanner).
+  void _openHostEvents() {
+    final client = widget.client;
+    if (client == null || client.auth.currentUser == null) {
+      _showMessage('Sign in to manage your events.');
+      _openEmailAuth();
+      return;
+    }
+    Navigator.of(context).push<void>(
+      MaterialPageRoute<void>(builder: (_) => HostUpcomingEventsPage(client: client)),
     );
   }
 
@@ -2351,24 +2936,42 @@ class _CampyHomeState extends State<CampyHome> {
           titleSpacing: 16,
           title: const _BrandLockup(),
           actions: [
-            PopupMenuButton<ThemeMode>(
-              tooltip: 'Appearance',
-              initialValue: widget.themeMode,
-              onSelected: widget.onThemeModeChanged,
-              icon: Icon(
-                widget.themeMode == ThemeMode.system
-                    ? Icons.brightness_auto_outlined
-                    : widget.themeMode == ThemeMode.dark
-                    ? Icons.dark_mode_outlined
-                    : Icons.light_mode_outlined,
+            IconButton(
+              tooltip: 'Cart',
+              onPressed: _openCart,
+              icon: Badge(
+                isLabelVisible: _cartCount > 0,
+                label: Text('$_cartCount'),
+                child: const Icon(Icons.shopping_cart_outlined),
               ),
-              itemBuilder: (context) => [
-                for (final mode in ThemeMode.values)
-                  CheckedPopupMenuItem<ThemeMode>(
-                    value: mode,
-                    checked: widget.themeMode == mode,
-                    child: Text(_themeModeLabel(mode)),
+            ),
+            PopupMenuButton<String>(
+              tooltip: 'Menu',
+              icon: const Icon(Icons.menu_rounded),
+              onSelected: (value) {
+                if (value == 'wallet') {
+                  _openWallet();
+                } else if (value == 'settings') {
+                  _openAccountSettings();
+                }
+              },
+              itemBuilder: (context) => const [
+                PopupMenuItem(
+                  value: 'wallet',
+                  child: ListTile(
+                    contentPadding: EdgeInsets.zero,
+                    leading: Icon(Icons.account_balance_wallet_outlined),
+                    title: Text('Wallet'),
                   ),
+                ),
+                PopupMenuItem(
+                  value: 'settings',
+                  child: ListTile(
+                    contentPadding: EdgeInsets.zero,
+                    leading: Icon(Icons.settings_outlined),
+                    title: Text('Settings'),
+                  ),
+                ),
               ],
             ),
             const SizedBox(width: 8),
@@ -2426,7 +3029,11 @@ class _CampyHomeState extends State<CampyHome> {
               label: 'Chats',
             ),
             NavigationDestination(
-              icon: Icon(Icons.person_outline_rounded),
+              icon: Badge(
+                isLabelVisible: _totalAccountUnread > 0,
+                label: Text('$_totalAccountUnread'),
+                child: const Icon(Icons.person_outline_rounded),
+              ),
               selectedIcon: Icon(Icons.person_rounded),
               label: 'Profile',
             ),
@@ -2493,6 +3100,13 @@ class _CampyHomeState extends State<CampyHome> {
               onOpen: _openActiveAd,
             ),
           ],
+          if (widget.client != null) ...[
+            const SizedBox(height: 18),
+            HomeEventsRail(
+              client: widget.client!,
+              universityId: _myUniversityId,
+            ),
+          ],
           const SizedBox(height: 18),
           if (widget.client != null)
             HomeSpotlight(
@@ -2557,10 +3171,16 @@ class _CampyHomeState extends State<CampyHome> {
             const SizedBox(height: 16),
             _SectionHeading(
               title: _selectedCategory == 'All'
-                  ? 'Fresh on campus'
+                  ? (_campusFilter == 'For you'
+                        ? 'For you'
+                        : _campusFilter == 'Nearby campuses'
+                        ? 'Nearby campuses'
+                        : 'Everywhere')
                   : 'Fresh in $_selectedCategory',
               action: 'Sort',
-              onAction: () => _showMessage('Showing the newest campus finds.'),
+              onAction: () => _showMessage(
+                'Listings near your campus stay up top. Others are still in the feed.',
+              ),
             ),
             const SizedBox(height: 12),
             if (listings.isEmpty && _isLoadingListings)
@@ -2988,6 +3608,22 @@ class _CampyHomeState extends State<CampyHome> {
             ),
             const SizedBox(height: 10),
             _AlertsRow(unread: _unreadNotifications, onTap: _openNotifications),
+            const SizedBox(height: 10),
+            _ChatShortcutRow(
+              icon: Icons.confirmation_number_outlined,
+              color: const Color(0xFFB5317E),
+              title: 'My tickets',
+              subtitle: 'Tickets you bought for upcoming events',
+              onTap: _openUpcomingEvents,
+            ),
+            const SizedBox(height: 10),
+            _ChatShortcutRow(
+              icon: Icons.qr_code_scanner_rounded,
+              color: _orange,
+              title: 'Upcoming events',
+              subtitle: 'Track sales and scan tickets at the gate',
+              onTap: _openHostEvents,
+            ),
             const SizedBox(height: 20),
           ],
           if (client == null || userId == null)
@@ -3134,7 +3770,7 @@ class _CampyHomeState extends State<CampyHome> {
                     foregroundColor: _navy,
                     backgroundImage: _myPhotoPath == null
                         ? null
-                        : NetworkImage(_storage.publicUrl(_myPhotoPath!)),
+                        : campyImageProvider(_storage.publicUrl(_myPhotoPath!)),
                     child: _myPhotoPath == null
                         ? const Icon(Icons.person_rounded, size: 32)
                         : null,
@@ -3239,6 +3875,42 @@ class _CampyHomeState extends State<CampyHome> {
             icon: const Icon(Icons.logout_rounded),
             label: const Text('Sign out'),
           ),
+        if (widget.client?.auth.currentUser != null) ...[
+          const SizedBox(height: 22),
+          Text(
+            'My products',
+            style: Theme.of(
+              context,
+            ).textTheme.titleLarge?.copyWith(fontWeight: FontWeight.w900),
+          ),
+          const SizedBox(height: 4),
+          Text(
+            _myListings.isEmpty
+                ? 'The items you list for sale will show up here.'
+                : 'Items you are selling on campus.',
+            style: Theme.of(context).textTheme.bodySmall?.copyWith(
+              color: Theme.of(context).colorScheme.onSurfaceVariant,
+            ),
+          ),
+          const SizedBox(height: 10),
+          if (_loadingMyListings)
+            const Padding(
+              padding: EdgeInsets.symmetric(vertical: 20),
+              child: Center(child: CircularProgressIndicator()),
+            )
+          else if (_myListings.isEmpty)
+            OutlinedButton.icon(
+              onPressed: _openSellForm,
+              icon: const Icon(Icons.add),
+              label: const Text('List an item'),
+            )
+          else
+            for (final listing in _myListings)
+              _ProfileListingTile(
+                listing: listing,
+                onTap: () => _openPurchaseSheet(listing),
+              ),
+        ],
         const SizedBox(height: 12),
         ListTile(
           leading: const Icon(Icons.favorite_border_rounded, color: _teal),
@@ -3282,7 +3954,7 @@ class _CampyHomeState extends State<CampyHome> {
     // field disappears and only the institution remains. "Change" brings the
     // picker back so the member can edit it deliberately.
     final signedIn = widget.client?.auth.currentUser != null;
-    final saved = _myUniversityId != null && _myUniversityName.trim().isNotEmpty;
+    final saved = _myUniversityName.trim().isNotEmpty;
     if (signedIn && saved && !_editingUniversity) {
       return _buildSavedUniversityCard();
     }
@@ -3291,6 +3963,7 @@ class _CampyHomeState extends State<CampyHome> {
 
   Widget _buildSavedUniversityCard() {
     final theme = Theme.of(context);
+    final entry = _myUniversityEntry;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -3307,7 +3980,14 @@ class _CampyHomeState extends State<CampyHome> {
           ),
           child: Row(
             children: [
-              const Icon(Icons.school_outlined, color: _teal),
+              UniversityLogo(
+                name: _myUniversityName,
+                slug: entry?.slug ?? _myUniversityId,
+                abbreviation: entry?.abbreviation,
+                logoPath: entry?.logoPath,
+                hasLogo: entry?.hasLogo ?? false,
+                size: 34,
+              ),
               const SizedBox(width: 12),
               Expanded(
                 child: Text(
@@ -3391,16 +4071,12 @@ class _CampyHomeState extends State<CampyHome> {
           Row(
             children: [
               Expanded(
-                child: OutlinedButton.icon(
+                child: FilledButton.icon(
                   onPressed: _draftUniversityName.trim().isEmpty
                       ? null
                       : _saveUniversityName,
                   icon: const Icon(Icons.check_rounded),
-                  label: Text(
-                    _editingUniversity
-                        ? 'Save institution'
-                        : 'Use this university',
-                  ),
+                  label: Text(_editingUniversity ? 'Save changes' : 'Save'),
                 ),
               ),
               if (_editingUniversity) ...[
@@ -3441,20 +4117,37 @@ class _CampyHomeState extends State<CampyHome> {
       }
 
       final updates = <String, dynamic>{'university_name': name};
+      String? universityId;
       if (selected != null) {
-        final university = await client
+        // Link the profile to the catalogue row so campus scoping works. The
+        // slug is authoritative; fall back to the name if the catalogue row
+        // has not been seeded with a slug.
+        final bySlug = await client
             .from('universities')
             .select('id')
             .eq('slug', selected.slug)
             .maybeSingle();
-        if (university != null) updates['university_id'] = university['id'];
+        universityId = bySlug?['id'] as String?;
+        if (universityId == null) {
+          final byName = await client
+              .from('universities')
+              .select('id')
+              .eq('name', selected.name)
+              .maybeSingle();
+          universityId = byName?['id'] as String?;
+        }
+        updates['university_id'] = universityId;
+      } else {
+        // Free-text institution: clear any earlier catalogue link so the
+        // profile reflects exactly what was typed.
+        updates['university_id'] = null;
       }
       await client.from('profiles').update(updates).eq('id', user.id);
       if (mounted) {
         setState(() {
           _myUniversityName = name;
-          _myUniversityId =
-              (updates['university_id'] as String?) ?? _myUniversityId;
+          _myUniversityId = universityId;
+          _myUniversityEntry = selected;
           _editingUniversity = false;
         });
       }
@@ -3684,7 +4377,7 @@ class _CampusPicker extends StatelessWidget {
         initialValue: selected,
         onSelected: onChanged,
         itemBuilder: (context) => const [
-          PopupMenuItem(value: 'My campus', child: Text('My campus')),
+          PopupMenuItem(value: 'For you', child: Text('For you')),
           PopupMenuItem(
             value: 'Nearby campuses',
             child: Text('Nearby campuses'),
@@ -3920,10 +4613,10 @@ class _ListingCardState extends State<_ListingCard> {
                       itemCount: photos.length,
                       onPageChanged: (value) =>
                           setState(() => _photoIndex = value),
-                      itemBuilder: (context, index) => Image.network(
+                      itemBuilder: (context, index) => CampyImage(
                         photos[index],
                         fit: BoxFit.cover,
-                        errorBuilder: (_, _, _) => Container(
+                        errorWidget: Container(
                           color: theme.colorScheme.surfaceContainerHighest,
                           child: Icon(
                             Icons.broken_image_outlined,
@@ -4083,11 +4776,88 @@ class _ListingCardState extends State<_ListingCard> {
   }
 }
 
+/// A compact, icon-led fact chip used in the listing detail sheet.
+class _InfoChip extends StatelessWidget {
+  const _InfoChip({required this.icon, required this.label});
+
+  final IconData icon;
+  final String label;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+      decoration: BoxDecoration(
+        color: theme.colorScheme.surfaceContainerHighest,
+        borderRadius: BorderRadius.circular(20),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(icon, size: 15, color: _teal),
+          const SizedBox(width: 6),
+          Text(
+            label,
+            style: theme.textTheme.labelLarge?.copyWith(
+              fontWeight: FontWeight.w700,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// A labelled detail line (icon, caption and value) for the detail sheet.
+class _InfoRow extends StatelessWidget {
+  const _InfoRow({required this.icon, required this.label, required this.value});
+
+  final IconData icon;
+  final String label;
+  final String value;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Icon(icon, size: 18, color: _teal),
+        const SizedBox(width: 10),
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                label,
+                style: theme.textTheme.labelSmall?.copyWith(
+                  color: theme.colorScheme.onSurfaceVariant,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+              const SizedBox(height: 1),
+              Text(value, style: theme.textTheme.bodyMedium),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+}
+
 class _PurchaseSheet extends StatefulWidget {
-  const _PurchaseSheet({required this.listing, required this.onConfirm});
+  const _PurchaseSheet({
+    required this.listing,
+    required this.onConfirm,
+    required this.onAddToCart,
+    this.onSendInChat,
+  });
 
   final _Listing listing;
   final ValueChanged<int> onConfirm;
+  final ValueChanged<int> onAddToCart;
+  final Future<void> Function()? onSendInChat;
 
   @override
   State<_PurchaseSheet> createState() => _PurchaseSheetState();
@@ -4105,7 +4875,7 @@ class _PurchaseSheetState extends State<_PurchaseSheet> {
   }
 
   @override
-  Widget build(BuildContext context) => Padding(
+  Widget build(BuildContext context) => SingleChildScrollView(
     padding: const EdgeInsets.fromLTRB(20, 20, 20, 28),
     child: Column(
       mainAxisSize: MainAxisSize.min,
@@ -4123,8 +4893,47 @@ class _PurchaseSheetState extends State<_PurchaseSheet> {
         ),
         const SizedBox(height: 6),
         Text(widget.listing.priceLabel, style: const TextStyle(color: _orange, fontWeight: FontWeight.w900)),
-        const SizedBox(height: 4),
-        Text('${widget.listing.quantityAvailable} available · ${widget.listing.location}'),
+        const SizedBox(height: 10),
+        Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          children: [
+            _InfoChip(
+              icon: Icons.inventory_2_outlined,
+              label: '${widget.listing.quantityAvailable} available',
+            ),
+            _InfoChip(
+              icon: Icons.workspace_premium_outlined,
+              label: _conditionLabel(widget.listing.condition),
+            ),
+            _InfoChip(
+              icon: Icons.category_outlined,
+              label: widget.listing.category,
+            ),
+          ],
+        ),
+        const SizedBox(height: 14),
+        _InfoRow(
+          icon: Icons.place_outlined,
+          label: 'Pickup',
+          value: widget.listing.location,
+        ),
+        if ((widget.listing.placeNote ?? '').trim().isNotEmpty) ...[
+          const SizedBox(height: 10),
+          _InfoRow(
+            icon: Icons.sticky_note_2_outlined,
+            label: 'Note',
+            value: widget.listing.placeNote!.trim(),
+          ),
+        ],
+        if (widget.listing.description.trim().isNotEmpty) ...[
+          const SizedBox(height: 10),
+          _InfoRow(
+            icon: Icons.notes_outlined,
+            label: 'Description',
+            value: widget.listing.description.trim(),
+          ),
+        ],
         if (widget.listing.isRent) ...[
           const SizedBox(height: 12),
           Container(
@@ -4178,10 +4987,30 @@ class _PurchaseSheetState extends State<_PurchaseSheet> {
           ),
         ),
         const SizedBox(height: 8),
+        OutlinedButton.icon(
+          onPressed: () {
+            widget.onAddToCart(_quantity);
+            Navigator.of(context).pop();
+          },
+          style: OutlinedButton.styleFrom(
+            minimumSize: const Size.fromHeight(50),
+          ),
+          icon: const Icon(Icons.add_shopping_cart_rounded, size: 18),
+          label: const Text('Add to cart'),
+        ),
+        const SizedBox(height: 8),
         Text(
           'The seller will be notified. Chat opens when they accept.',
           style: Theme.of(context).textTheme.bodySmall,
         ),
+        if (widget.onSendInChat != null) ...[
+          const SizedBox(height: 4),
+          TextButton.icon(
+            onPressed: widget.onSendInChat,
+            icon: const Icon(Icons.send_rounded, size: 18),
+            label: const Text('Send in a Campy chat'),
+          ),
+        ],
       ],
     ),
   );
@@ -4202,10 +5031,10 @@ class _PurchaseSheetState extends State<_PurchaseSheet> {
               onPageChanged: (value) => setState(() => _photoIndex = value),
               itemBuilder: (context, index) => GestureDetector(
                 onTap: () => _openFullScreen(context, index),
-                child: Image.network(
+                child: CampyImage(
                   photos[index],
                   fit: BoxFit.cover,
-                  errorBuilder: (_, _, _) => Container(
+                  errorWidget: Container(
                     color: theme.colorScheme.surfaceContainerHighest,
                     child: Icon(
                       Icons.broken_image_outlined,
@@ -4325,10 +5154,10 @@ class _PhotoViewerState extends State<_PhotoViewer> {
         minScale: 1,
         maxScale: 4,
         child: Center(
-          child: Image.network(
+          child: CampyImage(
             widget.photos[index],
             fit: BoxFit.contain,
-            errorBuilder: (_, _, _) => const Icon(
+            errorWidget: const Icon(
               Icons.broken_image_outlined,
               color: Colors.white54,
               size: 48,
@@ -4359,7 +5188,9 @@ class _WantedAvatar extends StatelessWidget {
       child: CircleAvatar(
         radius: radius,
         backgroundColor: _orange.withValues(alpha: 0.15),
-        backgroundImage: showPhoto ? NetworkImage(photo) : null,
+        backgroundImage: (photo != null && photo.isNotEmpty)
+            ? campyImageProvider(photo)
+            : null,
         child: showPhoto
             ? null
             : Text(
@@ -4475,6 +5306,7 @@ class _DraftForm extends StatefulWidget {
     this.universityName = '',
     this.universityCenter,
     this.popOnSubmit = true,
+    this.onEventTap,
   });
 
   final String title;
@@ -4491,6 +5323,9 @@ class _DraftForm extends StatefulWidget {
   /// When false the form stays open after publishing, so it can be embedded
   /// inside the standalone Sell page.
   final bool popOnSubmit;
+
+  /// Opens the event form when the member taps the "Event" segment.
+  final VoidCallback? onEventTap;
 
   @override
   State<_DraftForm> createState() => _DraftFormState();
@@ -4892,12 +5727,18 @@ class _DraftFormState extends State<_DraftForm> {
                 const ButtonSegment(value: 'Price', label: Text('Price')),
                 const ButtonSegment(value: 'Flexible', label: Text('Flexible')),
                 const ButtonSegment(value: 'Free', label: Text('Free')),
-                if (widget.showPickupLocation)
+                if (widget.showPickupLocation) ...[
                   const ButtonSegment(value: 'Rent', label: Text('Rent')),
+                  const ButtonSegment(value: 'Event', label: Text('Event')),
+                ],
               ],
               selected: {_priceType},
               onSelectionChanged: (value) {
                 final next = value.first;
+                if (next == 'Event') {
+                  widget.onEventTap?.call();
+                  return;
+                }
                 setState(() => _priceType = next);
                 if (next == 'Rent') _showRentNotice();
               },
@@ -5550,16 +6391,19 @@ class _ConversationSheetState extends State<_ConversationSheet> {
 }
 
 class _EmailAuthSheet extends StatefulWidget {
-  const _EmailAuthSheet({required this.client});
+  const _EmailAuthSheet({required this.client, this.initialEmail});
 
   final SupabaseClient client;
+  final String? initialEmail;
 
   @override
   State<_EmailAuthSheet> createState() => _EmailAuthSheetState();
 }
 
 class _EmailAuthSheetState extends State<_EmailAuthSheet> {
-  final _emailController = TextEditingController();
+  late final _emailController = TextEditingController(
+    text: widget.initialEmail ?? '',
+  );
   final _passwordController = TextEditingController();
   bool _isBusy = false;
 
@@ -5704,8 +6548,11 @@ class _VerifiedBadge extends StatelessWidget {
 
 /// A member's name with the Campy verified badge trailing it on one line.
 ///
-/// The badge is drawn at about 1.05x the text size with a 5px gap, so on a
-/// verified account it reads as part of the name instead of a separate icon.
+/// The badge is drawn to match the cap height of the name — roughly the height
+/// of a capital letter such as the "C" in "Campy official" — with a small gap,
+/// so on a verified account it reads as part of the name instead of a separate
+/// icon. The ambient text style is merged in so the size is correct even when
+/// the caller only passes a weight.
 class _VerifiedName extends StatelessWidget {
   const _VerifiedName({
     required this.name,
@@ -5719,7 +6566,8 @@ class _VerifiedName extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final effective = style ?? DefaultTextStyle.of(context).style;
+    final ambient = DefaultTextStyle.of(context).style;
+    final effective = style == null ? ambient : ambient.merge(style);
     final fontSize = effective.fontSize ?? 14;
     final label = Text(
       name,
@@ -5734,7 +6582,9 @@ class _VerifiedName extends StatelessWidget {
       children: [
         Flexible(child: label),
         const SizedBox(width: 5),
-        _VerifiedBadge(size: fontSize * 1.05),
+        // The shield glyph only fills ~65% of its square canvas, so the badge
+        // is drawn a touch larger than the font size to match the capital "C".
+        _VerifiedBadge(size: fontSize * 1.15),
       ],
     );
   }
@@ -6011,6 +6861,44 @@ class _AlertsRow extends StatelessWidget {
   );
 }
 
+/// A shortcut row in Chats (e.g. tickets and hosted-event management).
+class _ChatShortcutRow extends StatelessWidget {
+  const _ChatShortcutRow({
+    required this.icon,
+    required this.color,
+    required this.title,
+    required this.subtitle,
+    required this.onTap,
+  });
+
+  final IconData icon;
+  final Color color;
+  final String title;
+  final String subtitle;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) => Material(
+    color: Theme.of(context).colorScheme.surface,
+    borderRadius: BorderRadius.circular(12),
+    child: ListTile(
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+      leading: Container(
+        padding: const EdgeInsets.all(8),
+        decoration: BoxDecoration(
+          color: color.withValues(alpha: 0.14),
+          shape: BoxShape.circle,
+        ),
+        child: Icon(icon, color: color),
+      ),
+      title: Text(title, style: const TextStyle(fontWeight: FontWeight.w900)),
+      subtitle: Text(subtitle),
+      trailing: const Icon(Icons.chevron_right_rounded),
+      onTap: onTap,
+    ),
+  );
+}
+
 /// Read-only channel that shows announcements sent by the Campy team.
 class _OfficialChannelSheet extends StatefulWidget {
   const _OfficialChannelSheet({required this.client, required this.userId});
@@ -6142,120 +7030,6 @@ class _OfficialChannelSheetState extends State<_OfficialChannelSheet> {
             ),
           ],
         ),
-      ),
-    );
-  }
-}
-
-/// Bottom sheet offering the ways a listing or profile can be shared.
-class _ShareSheet extends StatelessWidget {
-  const _ShareSheet({
-    required this.title,
-    required this.text,
-    required this.url,
-    this.onSendInChat,
-  });
-
-  final String title;
-  final String text;
-  final String url;
-  final Future<void> Function()? onSendInChat;
-
-  Future<void> _copy(BuildContext context, String value, String label) async {
-    await Clipboard.setData(ClipboardData(text: value));
-    if (!context.mounted) return;
-    ScaffoldMessenger.of(context)
-      ..hideCurrentSnackBar()
-      ..showSnackBar(SnackBar(content: Text('$label copied.')));
-  }
-
-  Future<void> _launch(BuildContext context, Uri uri) async {
-    try {
-      await launchUrl(uri, mode: LaunchMode.externalApplication);
-    } catch (_) {
-      if (!context.mounted) return;
-      ScaffoldMessenger.of(context)
-        ..hideCurrentSnackBar()
-        ..showSnackBar(const SnackBar(content: Text('Could not open that app.')));
-    }
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(20, 16, 20, 24),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Text(
-            'Share',
-            style: theme.textTheme.titleLarge?.copyWith(
-              fontWeight: FontWeight.w900,
-            ),
-          ),
-          const SizedBox(height: 4),
-          Text(
-            title,
-            maxLines: 2,
-            overflow: TextOverflow.ellipsis,
-            style: theme.textTheme.bodySmall?.copyWith(
-              color: theme.colorScheme.onSurfaceVariant,
-            ),
-          ),
-          const SizedBox(height: 16),
-          Container(
-            padding: const EdgeInsets.all(12),
-            decoration: BoxDecoration(
-              color: theme.colorScheme.surfaceContainerHighest,
-              borderRadius: BorderRadius.circular(10),
-            ),
-            child: Text(text),
-          ),
-          const SizedBox(height: 16),
-          ListTile(
-            contentPadding: EdgeInsets.zero,
-            leading: const Icon(Icons.link_rounded, color: _teal),
-            title: const Text('Copy link'),
-            subtitle: Text(url, maxLines: 1, overflow: TextOverflow.ellipsis),
-            onTap: () => _copy(context, url, 'Link'),
-          ),
-          ListTile(
-            contentPadding: EdgeInsets.zero,
-            leading: const Icon(Icons.copy_all_rounded, color: _teal),
-            title: const Text('Copy message'),
-            onTap: () => _copy(context, text, 'Message'),
-          ),
-          ListTile(
-            contentPadding: EdgeInsets.zero,
-            leading: const Icon(Icons.chat_rounded, color: Color(0xFF25D366)),
-            title: const Text('Share to WhatsApp'),
-            onTap: () => _launch(
-              context,
-              Uri.parse('https://wa.me/?text=${Uri.encodeComponent(text)}'),
-            ),
-          ),
-          ListTile(
-            contentPadding: EdgeInsets.zero,
-            leading: const Icon(Icons.mail_outline_rounded, color: _orange),
-            title: const Text('Share via email'),
-            onTap: () => _launch(
-              context,
-              Uri.parse(
-                'mailto:?subject=${Uri.encodeComponent(title)}'
-                '&body=${Uri.encodeComponent(text)}',
-              ),
-            ),
-          ),
-          if (onSendInChat != null)
-            ListTile(
-              contentPadding: EdgeInsets.zero,
-              leading: const Icon(Icons.send_rounded, color: _navy),
-              title: const Text('Send in a Campy chat'),
-              onTap: () => onSendInChat!(),
-            ),
-        ],
       ),
     );
   }
@@ -6476,7 +7250,7 @@ class _SavedListingRow extends StatelessWidget {
                           ).colorScheme.surfaceContainerHighest,
                           child: const Icon(Icons.image_outlined),
                         )
-                      : Image.network(photo, fit: BoxFit.cover),
+                      : CampyImage(photo, fit: BoxFit.cover),
                 ),
               ),
               const SizedBox(width: 12),
@@ -6703,7 +7477,7 @@ class _PublicProfileSheetState extends State<_PublicProfileSheet> {
                         foregroundColor: _navy,
                         backgroundImage: widget.photoUrl == null
                             ? null
-                            : NetworkImage(widget.photoUrl!),
+                            : campyImageProvider(widget.photoUrl!),
                         child: widget.photoUrl == null
                             ? const Icon(Icons.person_rounded, size: 38)
                             : null,
@@ -6783,29 +7557,54 @@ class _PublicProfileSheetState extends State<_PublicProfileSheet> {
                     Container(
                       width: double.infinity,
                       margin: const EdgeInsets.only(bottom: 16),
-                      padding: const EdgeInsets.all(12),
+                      clipBehavior: Clip.antiAlias,
                       decoration: BoxDecoration(
                         color: const Color(0xFFFFECDD),
                         borderRadius: BorderRadius.circular(12),
                       ),
-                      child: Row(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
                         children: [
-                          const Icon(Icons.storefront_rounded, color: _orange),
-                          const SizedBox(width: 10),
-                          Expanded(
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
+                          if (content.shopBannerUrl != null)
+                            AspectRatio(
+                              aspectRatio: 3 / 1,
+                              child: CampyImage(
+                                content.shopBannerUrl!,
+                                fit: BoxFit.cover,
+                                errorWidget: const SizedBox.shrink(),
+                              ),
+                            ),
+                          Padding(
+                            padding: const EdgeInsets.all(12),
+                            child: Row(
                               children: [
-                                Text(
-                                  content.shopName!,
-                                  style: theme.textTheme.titleSmall?.copyWith(
-                                    fontWeight: FontWeight.w900,
-                                    color: _navy,
-                                  ),
+                                const Icon(
+                                  Icons.storefront_rounded,
+                                  color: _orange,
                                 ),
-                                const Text(
-                                  'Campus storefront',
-                                  style: TextStyle(color: _navy, fontSize: 12),
+                                const SizedBox(width: 10),
+                                Expanded(
+                                  child: Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    children: [
+                                      Text(
+                                        content.shopName!,
+                                        style: theme.textTheme.titleSmall
+                                            ?.copyWith(
+                                              fontWeight: FontWeight.w900,
+                                              color: _navy,
+                                            ),
+                                      ),
+                                      const Text(
+                                        'Campus storefront',
+                                        style: TextStyle(
+                                          color: _navy,
+                                          fontSize: 12,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
                                 ),
                               ],
                             ),
@@ -6872,7 +7671,7 @@ class _ProfileListingTile extends StatelessWidget {
                     color: Theme.of(context).colorScheme.surfaceContainerHighest,
                     child: const Icon(Icons.image_outlined),
                   )
-                : Image.network(photo, fit: BoxFit.cover),
+                : CampyImage(photo, fit: BoxFit.cover),
           ),
         ),
         title: Text(
@@ -6886,6 +7685,497 @@ class _ProfileListingTile extends StatelessWidget {
       ),
     );
   }
+}
+
+/// The cart: every listing the member has gathered for one checkout.
+class _CartPage extends StatefulWidget {
+  const _CartPage({
+    required this.items,
+    required this.onQuantityChanged,
+    required this.onRemove,
+    required this.onOpenListing,
+    required this.onCheckout,
+  });
+
+  final List<_CartItem> items;
+  final void Function(String listingId, int quantity) onQuantityChanged;
+  final void Function(String listingId) onRemove;
+  final Future<void> Function(String listingId) onOpenListing;
+  final Future<void> Function() onCheckout;
+
+  @override
+  State<_CartPage> createState() => _CartPageState();
+}
+
+class _CartPageState extends State<_CartPage> {
+  late final List<_CartItem> _items = List<_CartItem>.of(widget.items);
+  bool _checkingOut = false;
+
+  int get _subtotalUgx =>
+      _items.fold(0, (total, item) => total + item.subtotalUgx);
+
+  void _changeQuantity(_CartItem item, int quantity) {
+    if (quantity <= 0) {
+      _remove(item);
+      return;
+    }
+    final clamped = quantity.clamp(1, item.listing.quantityAvailable);
+    setState(() => item.quantity = clamped);
+    widget.onQuantityChanged(item.listing.id, clamped);
+  }
+
+  void _remove(_CartItem item) {
+    setState(() => _items.remove(item));
+    widget.onRemove(item.listing.id);
+  }
+
+  Future<void> _checkout() async {
+    if (_items.isEmpty || _checkingOut) return;
+    setState(() => _checkingOut = true);
+    await widget.onCheckout();
+    if (mounted) setState(() => _checkingOut = false);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    if (_items.isEmpty) {
+      return Scaffold(
+        appBar: AppBar(title: const Text('Your cart')),
+        body: Center(
+          child: Padding(
+            padding: const EdgeInsets.all(32),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(
+                  Icons.shopping_cart_outlined,
+                  size: 56,
+                  color: theme.colorScheme.onSurfaceVariant,
+                ),
+                const SizedBox(height: 12),
+                Text(
+                  'Your cart is empty',
+                  style: theme.textTheme.titleMedium?.copyWith(
+                    fontWeight: FontWeight.w800,
+                  ),
+                ),
+                const SizedBox(height: 6),
+                Text(
+                  'Items you add while browsing will show up here.',
+                  textAlign: TextAlign.center,
+                  style: theme.textTheme.bodySmall?.copyWith(
+                    color: theme.colorScheme.onSurfaceVariant,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+    }
+    return Scaffold(
+      appBar: AppBar(title: Text('Your cart (${_items.length})')),
+      body: ListView.separated(
+        padding: const EdgeInsets.fromLTRB(16, 16, 16, 24),
+        itemCount: _items.length,
+        separatorBuilder: (_, _) => const SizedBox(height: 10),
+        itemBuilder: (context, index) {
+          final item = _items[index];
+          return _CartLine(
+            item: item,
+            onOpen: () => widget.onOpenListing(item.listing.id),
+            onIncrease: item.quantity < item.listing.quantityAvailable
+                ? () => _changeQuantity(item, item.quantity + 1)
+                : null,
+            onDecrease: () => _changeQuantity(item, item.quantity - 1),
+            onRemove: () => _remove(item),
+          );
+        },
+      ),
+      bottomNavigationBar: SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Row(
+                children: [
+                  const Expanded(
+                    child: Text(
+                      'Subtotal',
+                      style: TextStyle(fontWeight: FontWeight.w700),
+                    ),
+                  ),
+                  Text(
+                    _subtotalUgx == 0
+                        ? 'Free'
+                        : 'UGX ${_formatUgx(_subtotalUgx)}',
+                    style: const TextStyle(
+                      fontWeight: FontWeight.w900,
+                      fontSize: 16,
+                      color: _orange,
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 10),
+              FilledButton.icon(
+                onPressed: _checkingOut ? null : _checkout,
+                style: FilledButton.styleFrom(
+                  minimumSize: const Size.fromHeight(50),
+                ),
+                icon: _checkingOut
+                    ? const SizedBox(
+                        width: 18,
+                        height: 18,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      )
+                    : const Icon(Icons.send_rounded, size: 18),
+                label: Text(
+                  _checkingOut ? 'Sending requests…' : 'Request all items',
+                ),
+              ),
+              const SizedBox(height: 4),
+              Text(
+                'Each seller is notified and a chat opens as they accept.',
+                style: theme.textTheme.bodySmall?.copyWith(
+                  color: theme.colorScheme.onSurfaceVariant,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// One line in the cart: a thumbnail, price and a quantity stepper.
+class _CartLine extends StatelessWidget {
+  const _CartLine({
+    required this.item,
+    required this.onOpen,
+    required this.onIncrease,
+    required this.onDecrease,
+    required this.onRemove,
+  });
+
+  final _CartItem item;
+  final VoidCallback onOpen;
+  final VoidCallback? onIncrease;
+  final VoidCallback onDecrease;
+  final VoidCallback onRemove;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final listing = item.listing;
+    final photo = listing.photoUrls.isEmpty ? null : listing.photoUrls.first;
+    return Card(
+      margin: EdgeInsets.zero,
+      clipBehavior: Clip.antiAlias,
+      child: Padding(
+        padding: const EdgeInsets.all(10),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            InkWell(
+              onTap: onOpen,
+              borderRadius: BorderRadius.circular(8),
+              child: ClipRRect(
+                borderRadius: BorderRadius.circular(8),
+                child: SizedBox(
+                  width: 64,
+                  height: 64,
+                  child: photo == null
+                      ? Container(
+                          color: theme.colorScheme.surfaceContainerHighest,
+                          child: const Icon(Icons.image_outlined),
+                        )
+                      : CampyImage(photo, fit: BoxFit.cover),
+                ),
+              ),
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  GestureDetector(
+                    onTap: onOpen,
+                    child: Text(
+                      listing.title,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(fontWeight: FontWeight.w700),
+                    ),
+                  ),
+                  const SizedBox(height: 2),
+                  Text(
+                    listing.priceLabel,
+                    style: const TextStyle(
+                      color: _orange,
+                      fontWeight: FontWeight.w800,
+                      fontSize: 13,
+                    ),
+                  ),
+                  const SizedBox(height: 6),
+                  Row(
+                    children: [
+                      _cartStepper(
+                        icon: Icons.remove_rounded,
+                        tooltip: 'Decrease quantity',
+                        onPressed: onDecrease,
+                      ),
+                      Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 10),
+                        child: Text(
+                          '${item.quantity}',
+                          style: const TextStyle(fontWeight: FontWeight.w900),
+                        ),
+                      ),
+                      _cartStepper(
+                        icon: Icons.add_rounded,
+                        tooltip: 'Increase quantity',
+                        onPressed: onIncrease,
+                      ),
+                      const Spacer(),
+                      IconButton(
+                        visualDensity: VisualDensity.compact,
+                        tooltip: 'Remove from cart',
+                        onPressed: onRemove,
+                        icon: const Icon(Icons.delete_outline_rounded),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _cartStepper({
+    required IconData icon,
+    required String tooltip,
+    required VoidCallback? onPressed,
+  }) => IconButton.filledTonal(
+    visualDensity: VisualDensity.compact,
+    tooltip: tooltip,
+    onPressed: onPressed,
+    icon: Icon(icon, size: 18),
+    constraints: const BoxConstraints.tightFor(width: 36, height: 36),
+    padding: EdgeInsets.zero,
+  );
+}
+
+/// Account settings: appearance (theme) and switching between accounts.
+class _AccountSettingsPage extends StatefulWidget {
+  const _AccountSettingsPage({
+    required this.themeMode,
+    required this.onThemeModeChanged,
+    required this.currentUserId,
+    required this.currentEmail,
+    required this.unreadByAccount,
+    required this.currentUnread,
+    required this.loadAccounts,
+    required this.onSwitchAccount,
+    required this.onAddAccount,
+    required this.onSignOut,
+  });
+
+  final ThemeMode themeMode;
+  final ValueChanged<ThemeMode> onThemeModeChanged;
+  final String? currentUserId;
+  final String currentEmail;
+  final Map<String, int> unreadByAccount;
+  final int currentUnread;
+  final Future<List<Map<String, dynamic>>> Function() loadAccounts;
+  final Future<void> Function(String email) onSwitchAccount;
+  final VoidCallback onAddAccount;
+  final Future<void>? Function() onSignOut;
+
+  @override
+  State<_AccountSettingsPage> createState() => _AccountSettingsPageState();
+}
+
+class _AccountSettingsPageState extends State<_AccountSettingsPage> {
+  late ThemeMode _themeMode = widget.themeMode;
+  List<Map<String, dynamic>> _accounts = const [];
+  bool _loadingAccounts = true;
+
+  @override
+  void initState() {
+    super.initState();
+    unawaited(_loadAccounts());
+  }
+
+  Future<void> _loadAccounts() async {
+    final accounts = await widget.loadAccounts();
+    if (!mounted) return;
+    setState(() {
+      _accounts = accounts;
+      _loadingAccounts = false;
+    });
+  }
+
+  void _selectTheme(ThemeMode mode) {
+    setState(() => _themeMode = mode);
+    widget.onThemeModeChanged(mode);
+  }
+
+  int _unreadFor(String id) => id == widget.currentUserId
+      ? widget.currentUnread
+      : (widget.unreadByAccount[id] ?? 0);
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final others = _accounts
+        .where((account) => account['id'] != widget.currentUserId)
+        .toList(growable: false);
+    return Scaffold(
+      appBar: AppBar(title: const Text('Account settings')),
+      body: ListView(
+        padding: const EdgeInsets.fromLTRB(16, 16, 16, 32),
+        children: [
+          if (widget.currentUserId != null) ...[
+            _settingsHeader('Signed in as'),
+            Card(
+              margin: EdgeInsets.zero,
+              child: ListTile(
+                leading: const CircleAvatar(
+                  child: Icon(Icons.person_outline_rounded),
+                ),
+                title: Text(
+                  widget.currentEmail.isEmpty
+                      ? 'Campy member'
+                      : widget.currentEmail,
+                  style: const TextStyle(fontWeight: FontWeight.w700),
+                ),
+                trailing: Badge(
+                  isLabelVisible: widget.currentUnread > 0,
+                  label: Text('${widget.currentUnread}'),
+                  child: const Icon(Icons.notifications_none_rounded),
+                ),
+              ),
+            ),
+            const SizedBox(height: 22),
+          ],
+          _settingsHeader('Appearance'),
+          Card(
+            margin: EdgeInsets.zero,
+            child: Column(
+              children: [
+                for (final mode in ThemeMode.values)
+                  ListTile(
+                    onTap: () => _selectTheme(mode),
+                    leading: Icon(
+                      mode == ThemeMode.system
+                          ? Icons.brightness_auto_outlined
+                          : mode == ThemeMode.dark
+                          ? Icons.dark_mode_outlined
+                          : Icons.light_mode_outlined,
+                    ),
+                    title: Text(_themeModeLabel(mode)),
+                    trailing: _themeMode == mode
+                        ? const Icon(Icons.check_circle_rounded, color: _orange)
+                        : const Icon(Icons.circle_outlined),
+                  ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 22),
+          _settingsHeader('Accounts'),
+          if (_loadingAccounts)
+            const Padding(
+              padding: EdgeInsets.symmetric(vertical: 16),
+              child: Center(child: CircularProgressIndicator()),
+            )
+          else
+            Card(
+              margin: EdgeInsets.zero,
+              child: Column(
+                children: [
+                  for (final account in others) ...[
+                    _AccountRow(
+                      email: (account['email'] as String?) ?? '',
+                      unread: _unreadFor(account['id'] as String),
+                      onTap: () => widget.onSwitchAccount(
+                        (account['email'] as String?) ?? '',
+                      ),
+                    ),
+                    const Divider(height: 1),
+                  ],
+                  _AccountRow(
+                    email: 'Add another account',
+                    unread: 0,
+                    leadingIcon: Icons.add_circle_outline_rounded,
+                    onTap: widget.onAddAccount,
+                  ),
+                ],
+              ),
+            ),
+          if (widget.currentUserId != null) ...[
+            const SizedBox(height: 22),
+            OutlinedButton.icon(
+              onPressed: () async {
+                final result = widget.onSignOut();
+                if (result != null) await result;
+              },
+              style: OutlinedButton.styleFrom(
+                minimumSize: const Size.fromHeight(48),
+                foregroundColor: theme.colorScheme.error,
+              ),
+              icon: const Icon(Icons.logout_rounded, size: 18),
+              label: const Text('Sign out'),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  Widget _settingsHeader(String label) => Padding(
+    padding: const EdgeInsets.only(bottom: 8, left: 2),
+    child: Text(
+      label,
+      style: const TextStyle(fontWeight: FontWeight.w900, fontSize: 13),
+    ),
+  );
+}
+
+/// A tappable account row in settings, with an unread-alert bubble.
+class _AccountRow extends StatelessWidget {
+  const _AccountRow({
+    required this.email,
+    required this.unread,
+    required this.onTap,
+    this.leadingIcon = Icons.account_circle_outlined,
+  });
+
+  final String email;
+  final int unread;
+  final VoidCallback onTap;
+  final IconData leadingIcon;
+
+  @override
+  Widget build(BuildContext context) => ListTile(
+    onTap: onTap,
+    leading: Icon(leadingIcon),
+    title: Text(
+      email.isEmpty ? 'Campy member' : email,
+      maxLines: 1,
+      overflow: TextOverflow.ellipsis,
+      style: const TextStyle(fontWeight: FontWeight.w600),
+    ),
+    trailing: unread > 0
+        ? Badge(label: Text('$unread'), child: const Icon(Icons.chevron_right))
+        : const Icon(Icons.chevron_right),
+  );
 }
 
 /// A compact star summary used on profile pages.
@@ -7059,6 +8349,18 @@ class _SellPageState extends State<_SellPage> {
       ..showSnackBar(SnackBar(content: Text(message)));
   }
 
+  /// Opens the event form when the "Event" segment is tapped.
+  void _openEventForm() {
+    Navigator.of(context).push<void>(
+      MaterialPageRoute<void>(
+        builder: (_) => EventFormPage(
+          client: widget.client,
+          universityId: widget.universityId,
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     return Scaffold(
@@ -7126,6 +8428,7 @@ class _SellPageState extends State<_SellPage> {
             universityId: widget.universityId,
             universityName: widget.universityName,
             universityCenter: widget.universityCenter,
+            onEventTap: _openEventForm,
             onSubmit: (draft) async {
               await widget.onCreate(draft);
               if (!mounted) return;
@@ -7186,10 +8489,10 @@ class _SellPageState extends State<_SellPage> {
                             color: theme.colorScheme.surfaceContainerHighest,
                             child: const Icon(Icons.inventory_2_outlined),
                           )
-                        : Image.network(
+                        : CampyImage(
                             listing.photoUrl!,
                             fit: BoxFit.cover,
-                            errorBuilder: (_, _, _) => Container(
+                            errorWidget: Container(
                               color: theme.colorScheme.surfaceContainerHighest,
                               child: const Icon(Icons.broken_image_outlined),
                             ),

@@ -1,0 +1,597 @@
+import 'dart:math';
+import 'dart:typed_data';
+
+import 'package:supabase_flutter/supabase_flutter.dart';
+
+import 'storage_service.dart';
+
+/// Groups the human label for each event type.
+String eventTypeLabel(String value) => switch (value) {
+  'party' => 'Party',
+  'road_trip' => 'Road trip',
+  'festival' => 'Festival',
+  'concert' => 'Concert',
+  'sports' => 'Sports',
+  'conference' => 'Conference',
+  _ => 'Event',
+};
+
+/// Every event type a host can pick, with the label shown in the UI.
+const List<Map<String, String>> kEventTypes = [
+  {'value': 'party', 'label': 'Party'},
+  {'value': 'road_trip', 'label': 'Road trip'},
+  {'value': 'festival', 'label': 'Festival'},
+  {'value': 'concert', 'label': 'Concert'},
+  {'value': 'sports', 'label': 'Sports'},
+  {'value': 'conference', 'label': 'Conference'},
+  {'value': 'other', 'label': 'Other'},
+];
+
+/// The ticket flavours a buyer can choose. [couple] covers two people.
+const List<Map<String, String>> kTicketTypes = [
+  {'value': 'individual', 'label': 'Individual'},
+  {'value': 'early_bird', 'label': 'Early bird'},
+  {'value': 'couple', 'label': 'Couple (2)'},
+];
+
+String ticketTypeLabel(String value) => switch (value) {
+  'early_bird' => 'Early bird',
+  'couple' => 'Couple',
+  _ => 'Individual',
+};
+
+/// Turns a stored amount into the "UGX 5,000" label used across the app.
+String formatUgx(num value) => 'UGX ${value.round().toString().replaceAllMapped(
+  RegExp(r'\B(?=(\d{3})+(?!\d))'),
+  (_) => ',',
+)}';
+
+/// Public URL for a stored event poster, or null when there is no poster.
+String? eventPosterUrl(SupabaseClient client, String? posterPath) {
+  if (posterPath == null || posterPath.isEmpty) return null;
+  return client.storage.from(StorageService.bucket).getPublicUrl(posterPath);
+}
+
+/// Human date + time label, e.g. "Mar 5, 2026 · 6:30 PM".
+String formatEventDate(DateTime d) {
+  const months = [
+    'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
+    'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec',
+  ];
+  final hour = d.hour == 0 ? 12 : (d.hour > 12 ? d.hour - 12 : d.hour);
+  final minute = d.minute.toString().padLeft(2, '0');
+  final period = d.hour >= 12 ? 'PM' : 'AM';
+  return '${months[d.month - 1]} ${d.day}, ${d.year} · $hour:$minute $period';
+}
+
+/// Short date label, e.g. "Mar 5".
+String formatEventDay(DateTime d) {
+  const months = [
+    'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
+    'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec',
+  ];
+  return '${months[d.month - 1]} ${d.day}';
+}
+
+/// A Campy event that can sell tickets.
+class CampyEvent {
+  const CampyEvent({
+    required this.id,
+    required this.hostId,
+    required this.title,
+    required this.eventType,
+    required this.startsAt,
+    required this.salesCloseAt,
+    required this.ticketPriceUgx,
+    required this.seatsSold,
+    this.hostName,
+    this.description = '',
+    this.location,
+    this.pickupLocation,
+    this.posterPath,
+    this.earlyBirdPriceUgx,
+    this.earlyBirdUntil,
+    this.couplesPriceUgx,
+    this.maxTickets,
+    this.status = 'active',
+  });
+
+  final String id;
+  final String hostId;
+  final String? hostName;
+  final String title;
+  final String description;
+  final String eventType;
+  final String? location;
+  final String? pickupLocation;
+  final DateTime startsAt;
+  final DateTime salesCloseAt;
+  final String? posterPath;
+  final int ticketPriceUgx;
+  final int? earlyBirdPriceUgx;
+  final DateTime? earlyBirdUntil;
+  final int? couplesPriceUgx;
+  final int? maxTickets;
+  final int seatsSold;
+  final String status;
+
+  bool get isLive =>
+      status == 'active' && DateTime.now().isBefore(salesCloseAt);
+
+  bool get earlyBirdActive =>
+      earlyBirdPriceUgx != null &&
+      earlyBirdUntil != null &&
+      DateTime.now().isBefore(earlyBirdUntil!);
+
+  int? get remaining =>
+      maxTickets == null ? null : max(0, maxTickets! - seatsSold);
+
+  bool get soldOut => remaining != null && remaining! < 1;
+
+  factory CampyEvent.fromRow(Map<String, dynamic> row) {
+    final host = row['profiles'];
+    String? hostName;
+    if (host is Map) hostName = host['name'] as String?;
+    return CampyEvent(
+      id: row['id'] as String,
+      hostId: row['host_id'] as String,
+      hostName: hostName,
+      title: row['title'] as String? ?? 'Event',
+      description: row['description'] as String? ?? '',
+      eventType: row['event_type'] as String? ?? 'other',
+      location: row['location'] as String?,
+      pickupLocation: row['pickup_location'] as String?,
+      startsAt:
+          DateTime.tryParse(row['starts_at'] as String? ?? '')?.toLocal() ??
+          DateTime.now(),
+      salesCloseAt:
+          DateTime.tryParse(row['sales_close_at'] as String? ?? '')?.toLocal() ??
+          DateTime.now(),
+      posterPath: row['poster_path'] as String?,
+      ticketPriceUgx: (row['ticket_price_ugx'] as num?)?.round() ?? 0,
+      earlyBirdPriceUgx: (row['early_bird_price_ugx'] as num?)?.round(),
+      earlyBirdUntil: DateTime.tryParse(
+        row['early_bird_until'] as String? ?? '',
+      )?.toLocal(),
+      couplesPriceUgx: (row['couples_price_ugx'] as num?)?.round(),
+      maxTickets: (row['max_tickets'] as num?)?.toInt(),
+      seatsSold: (row['seats_sold'] as num?)?.toInt() ?? 0,
+      status: row['status'] as String? ?? 'active',
+    );
+  }
+
+  /// The columns every event query needs; joined with the host's name.
+  static const String selectColumns =
+      'id,host_id,title,description,event_type,location,pickup_location,'
+      'starts_at,sales_close_at,poster_path,ticket_price_ugx,'
+      'early_bird_price_ugx,early_bird_until,couples_price_ugx,max_tickets,'
+      'seats_sold,status,profiles!host_id(name)';
+
+  CampyEvent copyWith({String? posterPath}) => CampyEvent(
+    id: id,
+    hostId: hostId,
+    hostName: hostName,
+    title: title,
+    description: description,
+    eventType: eventType,
+    location: location,
+    pickupLocation: pickupLocation,
+    startsAt: startsAt,
+    salesCloseAt: salesCloseAt,
+    posterPath: posterPath ?? this.posterPath,
+    ticketPriceUgx: ticketPriceUgx,
+    earlyBirdPriceUgx: earlyBirdPriceUgx,
+    earlyBirdUntil: earlyBirdUntil,
+    couplesPriceUgx: couplesPriceUgx,
+    maxTickets: maxTickets,
+    seatsSold: seatsSold,
+    status: status,
+  );
+}
+
+/// A ticket owned by a buyer (and scanned by its host).
+class CampyTicket {
+  const CampyTicket({
+    required this.id,
+    required this.eventId,
+    required this.hostId,
+    required this.buyerId,
+    required this.ticketType,
+    required this.seats,
+    required this.totalUgx,
+    required this.buyerName,
+    required this.buyerPhone,
+    required this.qrCode,
+    required this.status,
+    required this.createdAt,
+    required this.eventTitle,
+    required this.eventStartsAt,
+    this.eventLocation,
+    this.posterPath,
+    this.hostName,
+    this.redeemedAt,
+  });
+
+  final String id;
+  final String eventId;
+  final String hostId;
+  final String buyerId;
+  final String ticketType;
+  final int seats;
+  final int totalUgx;
+  final String buyerName;
+  final String buyerPhone;
+  final String qrCode;
+  final String status; // valid | redeemed | refunded
+  final DateTime createdAt;
+  final String eventTitle;
+  final DateTime eventStartsAt;
+  final String? eventLocation;
+  final String? posterPath;
+  final String? hostName;
+  final DateTime? redeemedAt;
+
+  bool get isRedeemed => status == 'redeemed';
+  bool get isExpired => DateTime.now().isAfter(eventStartsAt.add(const Duration(days: 1)));
+
+  factory CampyTicket.fromRow(Map<String, dynamic> row) {
+    final event = row['events'];
+    final host = row['profiles'];
+    return CampyTicket(
+      id: row['id'] as String,
+      eventId: row['event_id'] as String,
+      hostId: row['host_id'] as String,
+      buyerId: row['buyer_id'] as String,
+      ticketType: row['ticket_type'] as String? ?? 'individual',
+      seats: (row['seats'] as num?)?.toInt() ?? 1,
+      totalUgx: (row['total_ugx'] as num?)?.round() ?? 0,
+      buyerName: row['buyer_name'] as String? ?? '',
+      buyerPhone: row['buyer_phone'] as String? ?? '',
+      qrCode: row['qr_code'] as String? ?? '',
+      status: row['status'] as String? ?? 'valid',
+      createdAt:
+          DateTime.tryParse(row['created_at'] as String? ?? '')?.toLocal() ??
+          DateTime.now(),
+      eventTitle: event is Map
+          ? (event['title'] as String? ?? 'Event')
+          : 'Event',
+      eventStartsAt: event is Map
+          ? (DateTime.tryParse(event['starts_at'] as String? ?? '')?.toLocal() ??
+                DateTime.now())
+          : DateTime.now(),
+      eventLocation: event is Map ? event['location'] as String? : null,
+      posterPath: event is Map ? event['poster_path'] as String? : null,
+      hostName: host is Map ? host['name'] as String? : null,
+      redeemedAt: DateTime.tryParse(
+        row['redeemed_at'] as String? ?? '',
+      )?.toLocal(),
+    );
+  }
+
+  static const String selectColumns =
+      'id,event_id,host_id,buyer_id,ticket_type,seats,total_ugx,buyer_name,'
+      'buyer_phone,qr_code,status,created_at,redeemed_at,'
+      'events(title,starts_at,location,poster_path),profiles!host_id(name)';
+}
+
+// ---------------------------------------------------------------------------
+// Payment gateway seam
+// ---------------------------------------------------------------------------
+
+/// What the gateway needs to charge a mobile-money number.
+class PaymentRequest {
+  const PaymentRequest({
+    required this.amountUgx,
+    required this.phone,
+    required this.name,
+    required this.reference,
+    this.description = '',
+  });
+
+  final int amountUgx;
+  final String phone;
+  final String name;
+  final String reference;
+  final String description;
+}
+
+/// The outcome of a charge attempt.
+class PaymentResult {
+  const PaymentResult({
+    required this.success,
+    this.providerReference,
+    this.message,
+  });
+
+  final bool success;
+  final String? providerReference;
+  final String? message;
+}
+
+/// Contract a real mobile-money provider must implement.
+///
+/// Swap [campyPaymentGateway] for the live implementation once the provider's
+/// API keys are added — nothing else in the app needs to change.
+abstract class PaymentGateway {
+  Future<PaymentResult> charge(PaymentRequest request);
+}
+
+/// Placeholder gateway used until a real provider is wired in. It approves
+/// every charge so the ticket flow is fully testable today.
+class PlaceholderPaymentGateway implements PaymentGateway {
+  const PlaceholderPaymentGateway();
+
+  @override
+  Future<PaymentResult> charge(PaymentRequest request) async {
+    await Future<void>.delayed(const Duration(milliseconds: 600));
+    final ref = 'SIM-${request.reference}-${DateTime.now().millisecondsSinceEpoch}';
+    return PaymentResult(success: true, providerReference: ref);
+  }
+}
+
+/// The single gateway the app charges through. Replace this line with the real
+/// provider (e.g. `campyPaymentGateway = FlutterwaveGateway(apiKey: ...)`).
+PaymentGateway campyPaymentGateway = const PlaceholderPaymentGateway();
+
+// ---------------------------------------------------------------------------
+// Services
+// ---------------------------------------------------------------------------
+
+/// Read/write path for events, tickets and ticket verification.
+class EventsService {
+  EventsService({required this.client});
+
+  final SupabaseClient client;
+
+  /// Live events for the home page and the browse list.
+  Future<List<CampyEvent>> upcomingEvents({String? universityId, int limit = 20}) async {
+    var query = client
+        .from('events')
+        .select(CampyEvent.selectColumns)
+        .eq('status', 'active')
+        .gte('sales_close_at', DateTime.now().toUtc().toIso8601String());
+    if (universityId != null) {
+      query = query.or('university_id.eq.$universityId,university_id.is.null');
+    }
+    final rows = await query.order('starts_at', ascending: true).limit(limit);
+    return [for (final row in rows) CampyEvent.fromRow(row)];
+  }
+
+  Future<CampyEvent?> eventById(String eventId) async {
+    final row = await client
+        .from('events')
+        .select(CampyEvent.selectColumns)
+        .eq('id', eventId)
+        .maybeSingle();
+    return row == null ? null : CampyEvent.fromRow(row);
+  }
+
+  /// Events the signed-in member is hosting, newest first.
+  Future<List<CampyEvent>> hostedEvents() async {
+    final userId = client.auth.currentUser?.id;
+    if (userId == null) return const [];
+    final rows = await client
+        .from('events')
+        .select(CampyEvent.selectColumns)
+        .eq('host_id', userId)
+        .order('starts_at', ascending: false);
+    return [for (final row in rows) CampyEvent.fromRow(row)];
+  }
+
+  /// Tickets the signed-in member bought, newest event first.
+  Future<List<CampyTicket>> myTickets() async {
+    final userId = client.auth.currentUser?.id;
+    if (userId == null) return const [];
+    final rows = await client
+        .from('event_tickets')
+        .select(CampyTicket.selectColumns)
+        .eq('buyer_id', userId)
+        .order('created_at', ascending: false);
+    return [for (final row in rows) CampyTicket.fromRow(row)];
+  }
+
+  /// Every ticket sold for one of the host's events (for monitoring).
+  Future<List<CampyTicket>> ticketsForHost() async {
+    final userId = client.auth.currentUser?.id;
+    if (userId == null) return const [];
+    final rows = await client
+        .from('event_tickets')
+        .select(CampyTicket.selectColumns)
+        .eq('host_id', userId)
+        .order('created_at', ascending: false);
+    return [for (final row in rows) CampyTicket.fromRow(row)];
+  }
+
+  /// Creates an event and returns its new id.
+  Future<String> createEvent({
+    required String title,
+    required String description,
+    required String eventType,
+    String? location,
+    String? pickupLocation,
+    required DateTime startsAt,
+    required int ticketPriceUgx,
+    int? earlyBirdPriceUgx,
+    DateTime? earlyBirdUntil,
+    int? couplesPriceUgx,
+    int? maxTickets,
+    String? universityId,
+  }) async {
+    final id = await client.rpc(
+      'create_event',
+      params: {
+        'p_title': title,
+        'p_description': description,
+        'p_event_type': eventType,
+        'p_location': location,
+        'p_pickup_location': pickupLocation,
+        'p_starts_at': startsAt.toUtc().toIso8601String(),
+        'p_ticket_price': ticketPriceUgx,
+        'p_early_bird_price': earlyBirdPriceUgx,
+        'p_early_bird_until': earlyBirdUntil?.toUtc().toIso8601String(),
+        'p_couples_price': couplesPriceUgx,
+        'p_max_tickets': maxTickets,
+        'p_university_id': universityId,
+      },
+    );
+    return id as String;
+  }
+
+  /// Uploads the poster and points the event at it.
+  Future<String> uploadPoster({
+    required String userId,
+    required String eventId,
+    required Uint8List bytes,
+  }) async {
+    final storage = StorageService(client: client);
+    final path = storage.buildPath(
+      userId: userId,
+      folder: 'events/$eventId',
+      name: 'poster_${DateTime.now().millisecondsSinceEpoch}.jpg',
+    );
+    await storage.upload(
+      path: path,
+      bytes: bytes,
+      contentType: 'image/jpeg',
+    );
+    await client.rpc(
+      'set_event_poster',
+      params: {'p_event_id': eventId, 'p_poster_path': path},
+    );
+    return path;
+  }
+
+  /// Live price / availability for one ticket type.
+  Future<EventTicketQuote> quote(String eventId, String ticketType) async {
+    final row = await client.rpc(
+      'event_ticket_quote',
+      params: {'p_event_id': eventId, 'p_ticket_type': ticketType},
+    );
+    return EventTicketQuote.fromRpc((row as Map).cast<String, dynamic>());
+  }
+
+  /// Charges through [campyPaymentGateway] and, on success, records the ticket.
+  /// Returns the purchased ticket details.
+  Future<CampyTicket> purchaseTicket({
+    required CampyEvent event,
+    required String ticketType,
+    required String buyerName,
+    required String buyerPhone,
+  }) async {
+    final quote = await this.quote(event.id, ticketType);
+    final payment = await campyPaymentGateway.charge(
+      PaymentRequest(
+        amountUgx: quote.unitPriceUgx,
+        phone: buyerPhone,
+        name: buyerName,
+        reference: event.id,
+        description: 'Ticket · ${event.title}',
+      ),
+    );
+    if (!payment.success) {
+      throw PaymentDeclinedException(
+        payment.message ?? 'The payment was not completed.',
+      );
+    }
+    final result = await client.rpc(
+      'purchase_event_ticket',
+      params: {
+        'p_event_id': event.id,
+        'p_ticket_type': ticketType,
+        'p_buyer_name': buyerName,
+        'p_buyer_phone': buyerPhone,
+        'p_payment_ref': payment.providerReference ?? '',
+      },
+    );
+    final map = (result as Map).cast<String, dynamic>();
+    final ticketId = map['ticket_id'] as String;
+    final rows = await client
+        .from('event_tickets')
+        .select(CampyTicket.selectColumns)
+        .eq('id', ticketId)
+        .limit(1);
+    return CampyTicket.fromRow(rows.first);
+  }
+
+  /// Verifies one QR code at the gate. Creates the redemption on first scan.
+  Future<ScanOutcome> scanTicket(String qrCode) async {
+    final result = await client.rpc(
+      'scan_event_ticket',
+      params: {'p_qr_code': qrCode},
+    );
+    return ScanOutcome.fromRpc((result as Map).cast<String, dynamic>());
+  }
+}
+
+/// Price/availability for a ticket type, as returned by `event_ticket_quote`.
+class EventTicketQuote {
+  const EventTicketQuote({
+    required this.ticketType,
+    required this.unitPriceUgx,
+    required this.seats,
+    required this.salesClosed,
+    required this.soldOut,
+    this.remaining,
+  });
+
+  final String ticketType;
+  final int unitPriceUgx;
+  final int seats;
+  final bool salesClosed;
+  final bool soldOut;
+  final int? remaining;
+
+  factory EventTicketQuote.fromRpc(Map<String, dynamic> row) => EventTicketQuote(
+    ticketType: row['ticket_type'] as String? ?? 'individual',
+    unitPriceUgx: (row['unit_price_ugx'] as num?)?.round() ?? 0,
+    seats: (row['seats'] as num?)?.toInt() ?? 1,
+    salesClosed: row['sales_closed'] == true,
+    soldOut: row['sold_out'] == true,
+    remaining: (row['remaining'] as num?)?.toInt(),
+  );
+}
+
+/// The result of scanning a ticket at the gate.
+class ScanOutcome {
+  const ScanOutcome({
+    required this.status,
+    required this.message,
+    this.buyerName,
+    this.ticketType,
+    this.seats = 1,
+    this.eventTitle,
+    this.redeemedAt,
+  });
+
+  /// ok | redeemed | invalid
+  final String status;
+  final String message;
+  final String? buyerName;
+  final String? ticketType;
+  final int seats;
+  final String? eventTitle;
+  final DateTime? redeemedAt;
+
+  bool get isValid => status == 'ok';
+  bool get isAlreadyRedeemed => status == 'redeemed';
+
+  factory ScanOutcome.fromRpc(Map<String, dynamic> row) => ScanOutcome(
+    status: row['status'] as String? ?? 'invalid',
+    message: row['message'] as String? ?? '',
+    buyerName: row['buyer_name'] as String?,
+    ticketType: row['ticket_type'] as String?,
+    seats: (row['seats'] as num?)?.toInt() ?? 1,
+    eventTitle: row['event_title'] as String?,
+    redeemedAt: DateTime.tryParse(
+      row['redeemed_at'] as String? ?? '',
+    )?.toLocal(),
+  );
+}
+
+/// Raised when the payment gateway declines a charge.
+class PaymentDeclinedException implements Exception {
+  PaymentDeclinedException(this.message);
+  final String message;
+  @override
+  String toString() => message;
+}

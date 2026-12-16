@@ -2,6 +2,8 @@ import 'package:flutter/material.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../../services/vendor_service.dart';
+import '../../widgets/cached_image.dart';
+import '../vendor/admin_ads_page.dart';
 
 const _orange = Color(0xFFF36B21);
 const _navy = Color(0xFF172746);
@@ -24,7 +26,7 @@ class AdminHubPage extends StatefulWidget {
 class _AdminHubPageState extends State<AdminHubPage>
     with SingleTickerProviderStateMixin {
   late final VendorService _vendor = VendorService(client: widget.client);
-  late final TabController _tabs = TabController(length: 2, vsync: this);
+  late final TabController _tabs = TabController(length: 3, vsync: this);
 
   final _searchController = TextEditingController();
 
@@ -125,6 +127,38 @@ class _AdminHubPageState extends State<AdminHubPage>
     }
   }
 
+  /// Marks (or unmarks) a member as the official Campy channel account. The
+  /// app's "Campy official" channel opens on the profile with
+  /// `is_system_account = true`, so this is what turns that channel on.
+  Future<void> _setOfficial(
+    Map<String, dynamic> member, {
+    required bool official,
+  }) async {
+    final id = member['id'] as String?;
+    if (id == null) return;
+    setState(() => _busyId = id);
+    try {
+      await _vendor.setTrustFlags(
+        userId: id,
+        // The official account must also be verified to send official messages.
+        verified: official || (member['is_verified'] as bool? ?? false),
+        systemAccount: official,
+      );
+      if (!mounted) return;
+      _notify(
+        official
+            ? 'This member is now the official Campy channel.'
+            : 'Official status removed.',
+      );
+      await _loadMembers();
+    } catch (error) {
+      if (!mounted) return;
+      _notify('Action failed: $error');
+    } finally {
+      if (mounted) setState(() => _busyId = null);
+    }
+  }
+
   Future<void> _setShopStatus(
     Map<String, dynamic> member,
     String status,
@@ -159,6 +193,7 @@ class _AdminHubPageState extends State<AdminHubPage>
           unselectedLabelColor: Colors.white70,
           tabs: const [
             Tab(text: 'Members'),
+            Tab(text: 'Ads'),
             Tab(text: 'Platform'),
           ],
         ),
@@ -175,10 +210,16 @@ class _AdminHubPageState extends State<AdminHubPage>
       ),
       body: TabBarView(
         controller: _tabs,
-        children: [_membersTab(), _platformTab()],
+        children: [_membersTab(), _adsTab(), _platformTab()],
       ),
     );
   }
+
+  // --- Ads tab ------------------------------------------------------------
+
+  /// Promotions vendors send for review. The queue is rendered inline so admins
+  /// see and approve submissions without leaving the hub.
+  Widget _adsTab() => AdminAdsPage(client: widget.client, embedded: true);
 
   // --- Members tab --------------------------------------------------------
 
@@ -255,7 +296,9 @@ class _AdminHubPageState extends State<AdminHubPage>
                 CircleAvatar(
                   radius: 22,
                   backgroundColor: _orange.withValues(alpha: 0.12),
-                  backgroundImage: photo == null ? null : NetworkImage(photo),
+                  backgroundImage: photo == null
+                      ? null
+                      : campyImageProvider(photo),
                   child: photo == null
                       ? const Icon(Icons.person_rounded, color: _orange)
                       : null,
@@ -329,6 +372,24 @@ class _AdminHubPageState extends State<AdminHubPage>
                               : () => _setVerified(member, verified: true),
                           icon: const Icon(Icons.verified_outlined),
                           label: const Text('Verify'),
+                        ),
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: official
+                      ? OutlinedButton.icon(
+                          onPressed: busy
+                              ? null
+                              : () => _setOfficial(member, official: false),
+                          icon: const Icon(Icons.shield_outlined),
+                          label: const Text('Official off'),
+                        )
+                      : TextButton.icon(
+                          onPressed: busy
+                              ? null
+                              : () => _setOfficial(member, official: true),
+                          icon: const Icon(Icons.shield_moon_outlined),
+                          label: const Text('Make official'),
                         ),
                 ),
               ],

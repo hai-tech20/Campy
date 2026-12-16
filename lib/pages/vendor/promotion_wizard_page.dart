@@ -4,6 +4,7 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../../services/storage_service.dart';
 import '../../services/vendor_service.dart';
+import '../../widgets/cached_image.dart';
 
 const _orange = Color(0xFFF36B21);
 const _navy = Color(0xFF172746);
@@ -600,12 +601,12 @@ class _PromotionWizardPageState extends State<PromotionWizardPage> {
         children: [
           ClipRRect(
             borderRadius: BorderRadius.circular(10),
-            child: Image.network(
+            child: CampyImage(
               _storage.publicUrl(_imagePath!),
               width: 72,
               height: 72,
               fit: BoxFit.cover,
-              errorBuilder: (_, _, _) => Container(
+              errorWidget: Container(
                 width: 72,
                 height: 72,
                 color: _teal.withValues(alpha: 0.15),

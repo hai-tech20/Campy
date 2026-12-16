@@ -1,0 +1,381 @@
+import 'package:supabase_flutter/supabase_flutter.dart';
+
+import 'events_service.dart';
+
+/// The mobile-money networks Campy supports in Uganda.
+enum MomoNetwork { mtn, airtel, other }
+
+/// Guesses the network from the phone number so the right brand shows up.
+/// Buyers can still switch manually if the guess is wrong.
+MomoNetwork detectMomoNetwork(String phone) {
+  var digits = phone.replaceAll(RegExp(r'\D'), '');
+  if (digits.startsWith('256')) digits = digits.substring(3);
+  if (digits.startsWith('0')) digits = digits.substring(1);
+  if (digits.length < 2) return MomoNetwork.other;
+  final prefix = digits.substring(0, 2);
+  if (const {'76', '77', '78', '39', '31'}.contains(prefix)) {
+    return MomoNetwork.mtn;
+  }
+  if (const {'70', '74', '75', '20', '71'}.contains(prefix)) {
+    return MomoNetwork.airtel;
+  }
+  return MomoNetwork.other;
+}
+
+String momoNetworkLabel(MomoNetwork network) => switch (network) {
+  MomoNetwork.mtn => 'MTN Mobile Money',
+  MomoNetwork.airtel => 'Airtel Money',
+  MomoNetwork.other => 'Mobile money',
+};
+
+/// One line of the wallet ledger.
+class WalletTransaction {
+  const WalletTransaction({
+    required this.id,
+    required this.direction,
+    required this.source,
+    required this.amountUgx,
+    required this.description,
+    required this.createdAt,
+  });
+
+  final String id;
+  final String direction; // credit | debit
+  final String source; // product | event | tutoring | rent | withdrawal | adjustment | deposit | transfer
+  final int amountUgx;
+  final String description;
+  final DateTime createdAt;
+
+  factory WalletTransaction.fromRow(Map<String, dynamic> row) =>
+      WalletTransaction(
+        id: row['id'] as String,
+        direction: row['direction'] as String? ?? 'credit',
+        source: row['source'] as String? ?? 'adjustment',
+        amountUgx: (row['amount_ugx'] as num?)?.round() ?? 0,
+        description: row['description'] as String? ?? '',
+        createdAt:
+            DateTime.tryParse(row['created_at'] as String? ?? '')?.toLocal() ??
+            DateTime.now(),
+      );
+}
+
+/// How an order, ticket or deposit is settled.
+enum PaymentMethod { mobileMoney, wallet }
+
+String paymentMethodLabel(PaymentMethod method) => switch (method) {
+  PaymentMethod.mobileMoney => 'Mobile money',
+  PaymentMethod.wallet => 'Campy wallet',
+};
+
+/// A member's wallet card: the scannable account number and its balance.
+class WalletAccount {
+  const WalletAccount({
+    required this.accountNumber,
+    required this.balanceUgx,
+    required this.hasPin,
+    this.name,
+  });
+
+  final String accountNumber;
+  final int balanceUgx;
+  final bool hasPin;
+  final String? name;
+
+  factory WalletAccount.fromRpc(Map<String, dynamic> row) => WalletAccount(
+    accountNumber: row['account_number'] as String? ?? '',
+    balanceUgx: (row['balance_ugx'] as num?)?.round() ?? 0,
+    hasPin: row['has_pin'] == true,
+    name: row['name'] as String?,
+  );
+}
+
+/// The result of looking up an account number before a transfer, used to show
+/// the owner's name for verification.
+class AccountLookup {
+  const AccountLookup({
+    required this.accountNumber,
+    this.name,
+    this.isSelf = false,
+  });
+
+  final String accountNumber;
+  final String? name;
+  final bool isSelf;
+
+  factory AccountLookup.fromRpc(Map<String, dynamic> row) => AccountLookup(
+    accountNumber: row['account_number'] as String? ?? '',
+    name: row['name'] as String?,
+    isSelf: row['is_self'] == true,
+  );
+}
+
+/// A completed wallet-to-wallet transfer.
+class TransferReceipt {
+  const TransferReceipt({
+    required this.balanceUgx,
+    required this.accountNumber,
+    this.recipientName,
+  });
+
+  final int balanceUgx;
+  final String accountNumber;
+  final String? recipientName;
+
+  factory TransferReceipt.fromRpc(Map<String, dynamic> row) => TransferReceipt(
+    balanceUgx: (row['balance_ugx'] as num?)?.round() ?? 0,
+    accountNumber: row['account_number'] as String? ?? '',
+    recipientName: row['recipient_name'] as String?,
+  );
+}
+
+/// Read/write path for a member's wallet: balance, ledger, deposits,
+/// withdrawals, transfers, the PIN and the scannable account number.
+class WalletService {
+  WalletService({required this.client});
+
+  final SupabaseClient client;
+
+  Future<int> balance() async {
+    final userId = client.auth.currentUser?.id;
+    if (userId == null) return 0;
+    final row = await client
+        .from('wallets')
+        .select('balance_ugx')
+        .eq('user_id', userId)
+        .maybeSingle();
+    return (row?['balance_ugx'] as num?)?.round() ?? 0;
+  }
+
+  Future<List<WalletTransaction>> transactions({int limit = 100}) async {
+    final userId = client.auth.currentUser?.id;
+    if (userId == null) return const [];
+    final rows = await client
+        .from('wallet_transactions')
+        .select()
+        .eq('user_id', userId)
+        .order('created_at', ascending: false)
+        .limit(limit);
+    return [for (final row in rows) WalletTransaction.fromRow(row)];
+  }
+
+  /// The signed-in member's account card (creates the wallet on first call).
+  Future<WalletAccount> account() async {
+    final result = await client.rpc('wallet_my_account');
+    return WalletAccount.fromRpc((result as Map).cast<String, dynamic>());
+  }
+
+  /// Looks up who owns an account number so the sender can verify the name.
+  Future<AccountLookup> resolveAccount(String accountNumber) async {
+    final result = await client.rpc(
+      'wallet_resolve_account',
+      params: {'p_account': accountNumber.trim()},
+    );
+    return AccountLookup.fromRpc((result as Map).cast<String, dynamic>());
+  }
+
+  /// Sets or replaces the four-digit wallet PIN.
+  Future<void> setPin(String pin, {String? current}) async {
+    await client.rpc(
+      'wallet_set_pin',
+      params: {'p_pin': pin, 'p_current': current},
+    );
+  }
+
+  /// Confirms a PIN without moving money.
+  Future<bool> checkPin(String pin) async {
+    final result = await client.rpc('wallet_check_pin', params: {'p_pin': pin});
+    return result == true;
+  }
+
+  /// Tops up the wallet from mobile money and returns the new balance.
+  Future<int> deposit({
+    required int amountUgx,
+    required String phone,
+    required String network,
+    String reference = '',
+  }) async {
+    final payment = await campyPaymentGateway.charge(
+      PaymentRequest(
+        amountUgx: amountUgx,
+        phone: phone,
+        name: '',
+        reference: reference.isEmpty ? 'DEPOSIT-$phone' : reference,
+        description: 'Campy wallet deposit',
+      ),
+    );
+    if (!payment.success) {
+      throw PaymentDeclinedException(
+        payment.message ?? 'The deposit was not completed.',
+      );
+    }
+    final result = await client.rpc(
+      'wallet_deposit',
+      params: {
+        'p_amount': amountUgx,
+        'p_phone': phone,
+        'p_network': network,
+        'p_ref': payment.providerReference ?? reference,
+      },
+    );
+    return (result as num).round();
+  }
+
+  /// Sends money from the wallet to mobile money and returns the new balance.
+  Future<int> withdraw({
+    required int amountUgx,
+    required String phone,
+    required String network,
+    required String pin,
+  }) async {
+    final payment = await campyPaymentGateway.charge(
+      PaymentRequest(
+        amountUgx: amountUgx,
+        phone: phone,
+        name: '',
+        reference: 'WITHDRAW-$phone',
+        description: 'Campy wallet withdrawal',
+      ),
+    );
+    if (!payment.success) {
+      throw PaymentDeclinedException(
+        payment.message ?? 'The withdrawal was not completed.',
+      );
+    }
+    final result = await client.rpc(
+      'wallet_withdraw',
+      params: {
+        'p_amount': amountUgx,
+        'p_phone': phone,
+        'p_network': network,
+        'p_pin': pin,
+      },
+    );
+    return (result as num).round();
+  }
+
+  /// Moves money to another Campy account.
+  Future<TransferReceipt> transfer({
+    required String toAccount,
+    required int amountUgx,
+    required String pin,
+    String note = '',
+  }) async {
+    final result = await client.rpc(
+      'wallet_transfer',
+      params: {
+        'p_to_account': toAccount.trim(),
+        'p_amount': amountUgx,
+        'p_pin': pin,
+        'p_note': note.trim(),
+      },
+    );
+    return TransferReceipt.fromRpc((result as Map).cast<String, dynamic>());
+  }
+}
+
+/// Buys listings and tickets, charging the wallet or mobile money.
+class PaymentsService {
+  PaymentsService({required this.client});
+
+  final SupabaseClient client;
+
+  /// Pays for a listing from the Campy wallet. The money is held by Campy
+  /// until the deal completes and refunded if the seller declines.
+  Future<String> payListingWithWallet({
+    required String listingId,
+    required int quantity,
+    required String pin,
+  }) async {
+    final result = await client.rpc(
+      'purchase_listing_wallet',
+      params: {
+        'p_listing_id': listingId,
+        'p_quantity': quantity,
+        'p_pin': pin,
+      },
+    );
+    return result as String;
+  }
+
+  /// Pays for a listing with mobile money (charged through the gateway first).
+  Future<String> payListingWithMomo({
+    required String listingId,
+    required int quantity,
+    required String phone,
+    required String reference,
+    required int amountUgx,
+  }) async {
+    final payment = await campyPaymentGateway.charge(
+      PaymentRequest(
+        amountUgx: amountUgx,
+        phone: phone,
+        name: '',
+        reference: reference,
+        description: 'Campy order',
+      ),
+    );
+    if (!payment.success) {
+      throw PaymentDeclinedException(
+        payment.message ?? 'The payment was not completed.',
+      );
+    }
+    final result = await client.rpc(
+      'purchase_listing_momo',
+      params: {
+        'p_listing_id': listingId,
+        'p_quantity': quantity,
+        'p_phone': phone,
+        'p_ref': payment.providerReference ?? reference,
+      },
+    );
+    return result as String;
+  }
+
+  /// Records a listing as paid by mobile money after the gateway has already
+  /// been charged once (used when a cart is settled in a single prompt).
+  Future<String> recordListingMomo({
+    required String listingId,
+    required int quantity,
+    required String phone,
+    required String reference,
+  }) async {
+    final result = await client.rpc(
+      'purchase_listing_momo',
+      params: {
+        'p_listing_id': listingId,
+        'p_quantity': quantity,
+        'p_phone': phone,
+        'p_ref': reference,
+      },
+    );
+    return result as String;
+  }
+
+  /// Buys an event ticket straight from the wallet and returns the ticket.
+  Future<CampyTicket> payTicketWithWallet({
+    required CampyEvent event,
+    required String ticketType,
+    required String buyerName,
+    required String buyerPhone,
+    required String pin,
+  }) async {
+    final result = await client.rpc(
+      'purchase_event_ticket_wallet',
+      params: {
+        'p_event_id': event.id,
+        'p_ticket_type': ticketType,
+        'p_buyer_name': buyerName,
+        'p_buyer_phone': buyerPhone,
+        'p_pin': pin,
+      },
+    );
+    final map = (result as Map).cast<String, dynamic>();
+    final ticketId = map['ticket_id'] as String;
+    final rows = await client
+        .from('event_tickets')
+        .select(CampyTicket.selectColumns)
+        .eq('id', ticketId)
+        .limit(1);
+    return CampyTicket.fromRow(rows.first);
+  }
+}
