@@ -54,6 +54,10 @@ dependencies:
   mobile_scanner: ^7.5.1
   pdf: ^3.12.0
   printing: ^5.14.3
+  # image 4.11.0 calls ZLibDecoder.decodeLazy, which only exists in archive
+  # 4.4+. pdf 3.12 still caps archive below 4.1, so stay on the last image
+  # release that compiles with that archive.
+  image: 4.10.2
 
 dev_dependencies:
   flutter_test:
