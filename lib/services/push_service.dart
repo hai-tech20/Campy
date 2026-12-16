@@ -4,16 +4,66 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
+import 'package:url_launcher/url_launcher.dart';
+
+import 'app_release_config.dart' as release_config;
+
+const _alertsChannelId = 'campy_alerts';
 
 /// Background message handler for Firebase Cloud Messaging.
 ///
-/// FCM requires a top-level (or static) handler annotated with
-/// `@pragma('vm:entry-point')` so it survives tree-shaking when a push wakes
-/// the app in the background or a terminated state. The operating system draws
-/// the notification from the push payload itself, so there is nothing to do
-/// here beyond letting the message be acknowledged.
+/// Messages that include a notification block are drawn by Android itself.
+/// Data-only messages are not, so this draws one on the same high-priority
+/// channel. That is what shows on the lock screen while Campy is closed.
 @pragma('vm:entry-point')
-Future<void> campyPushBackgroundHandler(RemoteMessage message) async {}
+Future<void> campyPushBackgroundHandler(RemoteMessage message) async {
+  if (message.notification != null) return;
+  final title = message.data['title']?.toString().trim() ?? '';
+  if (title.isEmpty) return;
+  final body = message.data['body']?.toString() ?? '';
+  final plugin = FlutterLocalNotificationsPlugin();
+  try {
+    await plugin.initialize(
+      settings: const InitializationSettings(
+        android: AndroidInitializationSettings('ic_stat_campy'),
+        iOS: DarwinInitializationSettings(),
+      ),
+    );
+    await plugin
+        .resolvePlatformSpecificImplementation<
+            AndroidFlutterLocalNotificationsPlugin>()
+        ?.createNotificationChannel(_alertsChannel);
+    await plugin.show(
+      id: title.hashCode & 0x7FFFFFFF,
+      title: title,
+      body: body,
+      notificationDetails: _headsUpDetails(),
+      payload: message.data['path']?.toString(),
+    );
+  } catch (_) {
+    // A background draw is best-effort. The next foreground open still syncs.
+  }
+}
+
+const AndroidNotificationChannel _alertsChannel = AndroidNotificationChannel(
+  _alertsChannelId,
+  'Campy',
+  description: 'Messages, orders and app updates',
+  importance: Importance.max,
+);
+
+NotificationDetails _headsUpDetails() => const NotificationDetails(
+  android: AndroidNotificationDetails(
+    _alertsChannelId,
+    'Campy',
+    channelDescription: 'Messages, orders and app updates',
+    importance: Importance.max,
+    priority: Priority.max,
+    category: AndroidNotificationCategory.message,
+    visibility: NotificationVisibility.public,
+  ),
+  iOS: DarwinNotificationDetails(),
+);
 
 /// Thin wrapper around Firebase Cloud Messaging and the local-notifications
 /// plugin used by Campy.
@@ -25,7 +75,6 @@ Future<void> campyPushBackgroundHandler(RemoteMessage message) async {}
 class CampyPush {
   CampyPush._();
 
-  static const String _androidChannelId = 'campy_default';
   static const String _tokenPrefsKey = 'campy.push.token';
 
   static bool _available = false;
@@ -66,7 +115,13 @@ class CampyPush {
       await _createAndroidChannel(plugin);
 
       final messaging = FirebaseMessaging.instance;
-      await messaging.requestPermission();
+      await messaging.requestPermission(
+        alert: true,
+        badge: true,
+        sound: true,
+      );
+      // Every install listens for release alerts, signed in or not.
+      await messaging.subscribeToTopic('campy_updates');
 
       FirebaseMessaging.onBackgroundMessage(campyPushBackgroundHandler);
       FirebaseMessaging.onMessage.listen(_showForegroundNotification);
@@ -138,12 +193,13 @@ class CampyPush {
       await plugin.initialize(
         settings: settings,
         onDidReceiveNotificationResponse: (response) {
-          final payload = response.payload;
-          if (payload != null && payload.isNotEmpty) {
-            onOpenPath?.call(payload);
-          }
+          _openPayload(response.payload);
         },
       );
+      final launch = await plugin.getNotificationAppLaunchDetails();
+      if (launch?.didNotificationLaunchApp == true) {
+        _openPayload(launch?.notificationResponse?.payload);
+      }
 
       final android = plugin.resolvePlatformSpecificImplementation<
           AndroidFlutterLocalNotificationsPlugin>();
@@ -156,11 +212,7 @@ class CampyPush {
   static Future<void> _createAndroidChannel(
     FlutterLocalNotificationsPlugin plugin,
   ) async {
-    const channel = AndroidNotificationChannel(
-      _androidChannelId,
-      'Campy',
-      importance: Importance.high,
-    );
+    const channel = _alertsChannel;
     try {
       await plugin
           .resolvePlatformSpecificImplementation<
@@ -190,20 +242,48 @@ class CampyPush {
         id: id,
         title: title,
         body: body,
-        notificationDetails: const NotificationDetails(
-          android: AndroidNotificationDetails(
-            _androidChannelId,
-            'Campy',
-            importance: Importance.high,
-            priority: Priority.high,
-          ),
-          iOS: DarwinNotificationDetails(),
-        ),
+        notificationDetails: _headsUpDetails(),
         payload: _pathFromData(message.data),
       );
     } catch (_) {
       // Showing a foreground notification is best-effort.
     }
+  }
+
+  /// Posts a heads-up notification on the phone, including the shade, even
+  /// while Campy is open. Used for the "update ready" alert.
+  static Future<void> showSystem({
+    required String title,
+    required String body,
+    String? payload,
+    int id = 42,
+  }) async {
+    final plugin = _notifications;
+    if (plugin == null) return;
+    try {
+      await _createAndroidChannel(plugin);
+      await plugin.show(
+        id: id,
+        title: title,
+        body: body,
+        notificationDetails: _headsUpDetails(),
+        payload: payload,
+      );
+    } catch (_) {
+      // The in-app dialog still offers the download.
+    }
+  }
+
+  static void _openPayload(String? payload) {
+    if (payload == null || payload.isEmpty) return;
+    if (payload == 'app-update') {
+      launchUrl(
+        Uri.parse(release_config.apkDownloadUrl),
+        mode: LaunchMode.externalApplication,
+      );
+      return;
+    }
+    onOpenPath?.call(payload);
   }
 
   static void _emitPathFromMessage(RemoteMessage message) {

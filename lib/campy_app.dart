@@ -712,6 +712,13 @@ class _CampyHomeState extends State<CampyHome> {
   Future<void> _checkForAppUpdate() async {
     final info = await checkForAppUpdate();
     if (info == null || !info.updateAvailable || !mounted) return;
+    await CampyPush.showSystem(
+      title: 'Campy update ready',
+      body:
+          'Version ${info.latestVersion} is ready. Tap to download it.',
+      payload: 'app-update',
+    );
+    if (!mounted) return;
     await showAppUpdateDialog(context, info);
   }
 
@@ -2081,15 +2088,21 @@ class _CampyHomeState extends State<CampyHome> {
           .whereType<String>()
           .toSet()
           .toList();
-      final authors = authorIds.isEmpty
-          ? const <Map<String, dynamic>>[]
-          : await client
-                .from('public_profiles')
-                .select('id,name,photo_url')
-                .inFilter('id', authorIds);
-      final authorById = {
-        for (final author in authors) author['id'] as String: author,
-      };
+      final authorById = <String, Map<String, dynamic>>{};
+      if (authorIds.isNotEmpty) {
+        try {
+          final authors = await client
+              .from('public_profiles')
+              .select('id,name,photo_url')
+              .inFilter('id', authorIds);
+          for (final author in authors) {
+            final id = author['id'] as String?;
+            if (id != null) authorById[id] = author;
+          }
+        } catch (_) {
+          // Names are optional. The requests themselves still load.
+        }
+      }
       if (!mounted) return;
       setState(() {
         _isLoadingWanted = false;

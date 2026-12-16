@@ -78,7 +78,7 @@
              mark as the notification icon instead of a generic square. -->
         <meta-data
             android:name="com.google.firebase.messaging.default_notification_channel_id"
-            android:value="campy_default" />
+            android:value="campy_alerts" />
         <meta-data
             android:name="com.google.firebase.messaging.default_notification_icon"
             android:resource="@drawable/ic_stat_campy" />

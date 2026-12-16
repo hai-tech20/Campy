@@ -205,11 +205,11 @@ function deepLinkPath(record: Row): string {
   return "";
 }
 
-/** Send one FCM HTTP v1 message to a single device token. */
-async function sendToToken(
+/** Send one FCM HTTP v1 message to a device token or a topic. */
+async function sendFcm(
   projectId: string,
   accessToken: string,
-  token: string,
+  target: { token?: string; topic?: string },
   title: string,
   body: string,
   data: Record<string, string>,
@@ -224,11 +224,22 @@ async function sendToToken(
       },
       body: JSON.stringify({
         message: {
-          token,
+          ...target,
           notification: { title, body },
-          data,
-          android: { priority: "HIGH" },
-          apns: { payload: { aps: { sound: "default" } } },
+          data: { ...data, title, body },
+          android: {
+            priority: "HIGH",
+            notification: {
+              channel_id: "campy_alerts",
+              notification_priority: "PRIORITY_MAX",
+              visibility: "PUBLIC",
+              default_sound: true,
+            },
+          },
+          apns: {
+            headers: { "apns-priority": "10" },
+            payload: { aps: { sound: "default" } },
+          },
         },
       }),
     },
@@ -239,6 +250,25 @@ async function sendToToken(
     return false;
   }
   return true;
+}
+
+/** Send one FCM HTTP v1 message to a single device token. */
+async function sendToToken(
+  projectId: string,
+  accessToken: string,
+  token: string,
+  title: string,
+  body: string,
+  data: Record<string, string>,
+): Promise<boolean> {
+  return sendFcm(
+    projectId,
+    accessToken,
+    { token },
+    title,
+    body,
+    data,
+  );
 }
 
 function json(status: number, payload: unknown): Response {
@@ -274,6 +304,33 @@ Deno.serve(async (req: Request): Promise<Response> => {
     body = asObject(await req.json());
   } catch (_err) {
     return json(400, { error: "Invalid JSON body" });
+  }
+
+  if (asString(body.topic) === "campy_updates") {
+    const secret = Deno.env.get("UPDATE_BROADCAST_SECRET");
+    const provided = req.headers.get("x-campy-broadcast");
+    if (!secret || provided !== secret) {
+      return json(401, { error: "Broadcast is not authorized" });
+    }
+    try {
+      const serviceAccount = parseServiceAccount(serviceAccountRaw);
+      const accessToken = await getAccessToken(serviceAccount);
+      const title = asString(body.title) ?? "Campy update ready";
+      const notificationBody = asString(body.body) ??
+        "A new version of Campy is ready. Open the notification to install it.";
+      const ok = await sendFcm(
+        serviceAccount.project_id,
+        accessToken,
+        { topic: "campy_updates" },
+        title,
+        notificationBody,
+        { path: "app-update", kind: "app_update" },
+      );
+      return json(ok ? 200 : 502, { sent: ok ? 1 : 0 });
+    } catch (err) {
+      console.error("Update broadcast failed", err);
+      return json(500, { error: "Update broadcast failed" });
+    }
   }
 
   const record = asObject(body.record);
