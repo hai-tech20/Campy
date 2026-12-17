@@ -2,22 +2,28 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:app_links/app_links.dart';
+import 'package:file_picker/file_picker.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:image_picker/image_picker.dart';
-import 'package:latlong2/latlong.dart';
+// `latlong2` also exports a `Path` type; hide it so the bubble-tail painter
+// keeps using the drawable `dart:ui` Path.
+import 'package:latlong2/latlong.dart' hide Path;
 import 'package:share_plus/share_plus.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 import 'pages/admin/admin_hub_page.dart';
+import 'pages/admin/admin_inbox_page.dart';
 import 'pages/events/event_form_page.dart';
 import 'pages/events/upcoming_events_page.dart';
 import 'pages/forgot_password_page.dart';
 import 'pages/register_page.dart';
 import 'pages/vendor/business_hub_page.dart';
+import 'pages/vendor/store_page.dart';
 import 'pages/wallet/wallet_page.dart';
 import 'services/ads_service.dart';
 import 'services/app_update_service.dart';
@@ -26,15 +32,19 @@ import 'services/places_service.dart';
 import 'services/wallet_service.dart';
 import 'services/push_service.dart';
 import 'services/storage_service.dart';
+import 'services/native_toast.dart';
+import 'services/offline_cache.dart';
 import 'services/vendor_service.dart';
 import 'widgets/ad_surfaces.dart';
 import 'widgets/app_install_prompt.dart';
 import 'widgets/app_update_dialog.dart';
 import 'widgets/cached_image.dart';
 import 'widgets/events_rail.dart';
+import 'widgets/loading_button.dart';
 import 'widgets/payment_ui.dart';
 import 'widgets/place_picker_page.dart';
 import 'widgets/place_suggestion_field.dart';
+import 'widgets/store_rail.dart';
 import 'widgets/university_logo.dart';
 import 'widgets/university_picker.dart';
 
@@ -46,10 +56,10 @@ const _teal = Color(0xFF2E8E86);
 const _siteBaseUrl = 'https://campy.skybuildtechnologies.com';
 
 /// Deep link that opens a single listing.
-String _listingShareUrl(String listingId) => '$_siteBaseUrl/?listing=$listingId';
+String _listingShareUrl(String listingId) => '$_siteBaseUrl/p/$listingId';
 
 /// Deep link that opens a member's public profile.
-String _profileShareUrl(String userId) => '$_siteBaseUrl/?u=$userId';
+String _profileShareUrl(String userId) => '$_siteBaseUrl/u/$userId';
 
 ThemeData _campyTheme(Brightness brightness) {
   final dark = brightness == Brightness.dark;
@@ -187,6 +197,10 @@ class _Listing {
     this.sellerId,
     this.sellerName,
     this.universityId,
+    this.allowPayOnDelivery = false,
+    this.bookFormat,
+    this.digitalFilePath,
+    this.digitalFileName,
   });
 
   final String id;
@@ -208,6 +222,21 @@ class _Listing {
 
   /// Campus the listing was posted from. Used to rank the home feed.
   final String? universityId;
+
+  /// When true the buyer may choose to pay on delivery instead of at checkout.
+  final bool allowPayOnDelivery;
+
+  /// 'hard' or 'soft' for book listings, null for everything else.
+  final String? bookFormat;
+
+  /// Storage path of the downloadable PDF/Word file for a soft-copy book.
+  final String? digitalFilePath;
+
+  /// Original file name shown on the download button.
+  final String? digitalFileName;
+
+  /// True when this listing ships a downloadable soft-copy file.
+  bool get isDigital => (digitalFilePath ?? '').isNotEmpty;
 
   String get priceLabel {
     if (isRent) return 'For rent · UGX ${_formatUgx(priceUgx)}';
@@ -365,6 +394,11 @@ class _WantedPost {
     required this.authorPhotoUrl,
     required this.placeLabel,
     required this.createdAt,
+    this.postType = 'wanted',
+    this.likeCount = 0,
+    this.commentCount = 0,
+    this.shareCount = 0,
+    this.liked = false,
   });
 
   final String id;
@@ -377,6 +411,79 @@ class _WantedPost {
   final String? authorPhotoUrl;
   final String? placeLabel;
   final DateTime? createdAt;
+
+  /// 'wanted' (someone is looking for something) or 'gig' (someone offers a
+  /// service). Backed by public.wanted_posts.post_type.
+  final String postType;
+  final int likeCount;
+  final int commentCount;
+  final int shareCount;
+  final bool liked;
+
+  bool get isGig => postType == 'gig';
+
+  /// JSON form used for the offline cache.
+  Map<String, dynamic> toCacheJson() => {
+    'id': id,
+    'title': title,
+    'category': category,
+    'budget': budget,
+    'description': description,
+    'author_id': authorId,
+    'author_name': authorName,
+    'author_photo_url': authorPhotoUrl,
+    'place_label': placeLabel,
+    'created_at': createdAt?.toIso8601String(),
+    'post_type': postType,
+    'like_count': likeCount,
+    'comment_count': commentCount,
+    'share_count': shareCount,
+    'liked': liked,
+  };
+
+  /// Rebuilds a post from [toCacheJson] output.
+  static _WantedPost fromCacheJson(Map<String, dynamic> json) => _WantedPost(
+    id: json['id'] as String? ?? '',
+    title: json['title'] as String? ?? '',
+    category: json['category'] as String? ?? 'Other',
+    budget: json['budget'] as String? ?? '',
+    description: json['description'] as String? ?? '',
+    authorId: json['author_id'] as String? ?? '',
+    authorName: json['author_name'] as String?,
+    authorPhotoUrl: json['author_photo_url'] as String?,
+    placeLabel: json['place_label'] as String?,
+    createdAt: DateTime.tryParse(json['created_at'] as String? ?? ''),
+    postType: json['post_type'] as String? ?? 'wanted',
+    likeCount: (json['like_count'] as num?)?.toInt() ?? 0,
+    commentCount: (json['comment_count'] as num?)?.toInt() ?? 0,
+    shareCount: (json['share_count'] as num?)?.toInt() ?? 0,
+    liked: json['liked'] == true,
+  );
+
+  /// Returns a copy with the social counters replaced (used after a like,
+  /// comment or share so the card updates without a full reload).
+  _WantedPost copyWith({
+    int? likeCount,
+    int? commentCount,
+    int? shareCount,
+    bool? liked,
+  }) => _WantedPost(
+    id: id,
+    title: title,
+    category: category,
+    budget: budget,
+    description: description,
+    authorId: authorId,
+    authorName: authorName,
+    authorPhotoUrl: authorPhotoUrl,
+    placeLabel: placeLabel,
+    createdAt: createdAt,
+    postType: postType,
+    likeCount: likeCount ?? this.likeCount,
+    commentCount: commentCount ?? this.commentCount,
+    shareCount: shareCount ?? this.shareCount,
+    liked: liked ?? this.liked,
+  );
 }
 
 class CampyHome extends StatefulWidget {
@@ -398,6 +505,9 @@ class CampyHome extends StatefulWidget {
 class _CampyHomeState extends State<CampyHome> {
   final _searchController = TextEditingController();
   final _wantedSearchController = TextEditingController();
+
+  /// 'all' | 'wanted' | 'gig' filter for the Wanted tab.
+  String _wantedFilter = 'all';
   late final Future<List<UniversityEntry>> _universityDirectory;
   final _listings = <_Listing>[];
   final _wantedPosts = <_WantedPost>[];
@@ -413,6 +523,10 @@ class _CampyHomeState extends State<CampyHome> {
     'Services',
   ];
   int _selectedTab = 0;
+
+  /// Vendors normally see their Business hub on the second tab; this flips that
+  /// tab to the Wants & Gigs board when they tap "Wants board" from Business.
+  bool _vendorCommunityView = false;
   String _selectedCategory = 'All';
   String _campusFilter = 'For you';
   final Map<String, LatLng> _campusCenters = {};
@@ -424,6 +538,22 @@ class _CampyHomeState extends State<CampyHome> {
   bool _isLoadingWanted = false;
   StreamSubscription<AuthState>? _authSubscription;
   StreamSubscription<List<Map<String, dynamic>>>? _notificationSubscription;
+
+  /// Live conversations for the signed-in member, captured so a tapped chat
+  /// can resolve its peer without re-querying.
+  List<Map<String, dynamic>> _conversations = const [];
+
+  /// Resolved peer profile (name, avatar, verification) per other user id.
+  final Map<String, _ChatPeer> _chatPeers = {};
+  final Set<String> _chatPeersLoading = {};
+
+  /// Listing titles shown under each chat, cached per listing id.
+  final Map<String, String> _listingTitles = {};
+  final Set<String> _listingTitlesLoading = {};
+
+  /// Chat search input and its lower-cased query.
+  final _chatSearchController = TextEditingController();
+  String _chatSearchQuery = '';
 
   /// Feed snapshot so the home grid is never blank on a weak connection.
   static const _feedCacheKey = 'campy_feed_cache_v1';
@@ -452,11 +582,15 @@ class _CampyHomeState extends State<CampyHome> {
   String? _myPhotoPath;
   String? _myName;
   String? _myAccountType;
+  bool _myVerified = false;
   String? _myShopId;
   String? _myShopName;
   bool _isCampyAdmin = false;
   String? _officialUserId;
   List<ActiveAd> _featuredAds = const [];
+
+  /// Campus stores, loaded once so a search can surface them as results.
+  List<VendorShop> _shops = const [];
 
   /// The signed-in member's own live listings, shown on their profile.
   List<_Listing> _myListings = const [];
@@ -499,6 +633,7 @@ class _CampyHomeState extends State<CampyHome> {
     // Native push taps and local-notification taps both arrive here as a
     // deep-link path, then open the same destination as a web share link.
     CampyPush.onOpenPath = _handleDeepLinkPath;
+    unawaited(OfflineCache.warmUp().then((_) => _loadCachedWanted()));
     unawaited(_loadCachedFeed());
     unawaited(_checkForAppUpdate());
     unawaited(_loadCart());
@@ -511,6 +646,7 @@ class _CampyHomeState extends State<CampyHome> {
       unawaited(_loadListings());
       unawaited(_loadFeaturedAds());
       unawaited(_loadWantedPosts());
+      unawaited(_loadShops());
     }
     if (client != null && userId != null) {
       _subscribeToNotifications(userId);
@@ -546,6 +682,7 @@ class _CampyHomeState extends State<CampyHome> {
           _myPhotoPath = null;
           _myName = null;
           _myAccountType = null;
+          _myVerified = false;
           _myShopId = null;
           _myShopName = null;
           _myListings = const [];
@@ -595,6 +732,7 @@ class _CampyHomeState extends State<CampyHome> {
       switch (kind) {
         case 'listing':
         case 'product':
+        case 'p':
           _queueDeepLink(listingId: id);
           return;
         case 'wanted':
@@ -661,6 +799,13 @@ class _CampyHomeState extends State<CampyHome> {
       _pendingProfileId = params['u']?.trim();
       _pendingWantedId = params['wanted']?.trim();
       _pendingConversationId = params['chat']?.trim();
+      if (_pendingListingId == null &&
+          _pendingProfileId == null &&
+          _pendingWantedId == null &&
+          _pendingConversationId == null) {
+        // Path-style links such as /p/<id>, /product/<id> or /u/<id>.
+        _handleIncomingUri(Uri.base);
+      }
       return;
     }
     unawaited(_captureInitialNativeLink());
@@ -857,12 +1002,27 @@ class _CampyHomeState extends State<CampyHome> {
         _showMessage('No Campy chats yet. A chat opens when a deal is accepted.');
         return;
       }
+      // Resolve each chat's peer name so the picker shows the person, not a
+      // generic "order chat" label.
+      for (final row in mine) {
+        final peerId = _peerIdFor(row, userId);
+        if (peerId != null) await _resolveChatPeer(peerId);
+      }
+      if (!mounted) return;
+      final peerNames = <String, String>{};
+      for (final row in mine) {
+        final peerId = _peerIdFor(row, userId);
+        peerNames[row['id'] as String] =
+            (peerId == null ? null : _chatPeers[peerId]?.name) ??
+            'Campus member';
+      }
       final conversationId = await showModalBottomSheet<String>(
         context: context,
         isScrollControlled: true,
         useSafeArea: true,
         backgroundColor: Theme.of(context).colorScheme.surface,
-        builder: (context) => _ChatPickerSheet(conversations: mine),
+        builder: (context) =>
+            _ChatPickerSheet(conversations: mine, peerNames: peerNames),
       );
       if (conversationId == null) return;
       await client.from('messages').insert({
@@ -1031,6 +1191,7 @@ class _CampyHomeState extends State<CampyHome> {
   void dispose() {
     _searchController.dispose();
     _wantedSearchController.dispose();
+    _chatSearchController.dispose();
     _places.dispose();
     unawaited(_authSubscription?.cancel());
     unawaited(_notificationSubscription?.cancel());
@@ -1050,7 +1211,7 @@ class _CampyHomeState extends State<CampyHome> {
       final profile = await client
           .from('profiles')
           .select(
-            'university_id,university_name,photo_url,account_type,name',
+            'university_id,university_name,photo_url,account_type,name,is_verified',
           )
           .eq('id', user.id)
           .maybeSingle();
@@ -1103,6 +1264,7 @@ class _CampyHomeState extends State<CampyHome> {
         _myPhotoPath = photoPath;
         _myName = displayName;
         _myAccountType = accountType;
+        _myVerified = profile?['is_verified'] as bool? ?? false;
         _myUniversityCenter = (latitude != null && longitude != null)
             ? LatLng(latitude, longitude)
             : null;
@@ -1153,6 +1315,16 @@ class _CampyHomeState extends State<CampyHome> {
       MaterialPageRoute<void>(builder: (_) => AdminHubPage(client: client)),
     );
     unawaited(_loadAdminFlag());
+  }
+
+  /// Opens the Campy admin inbox from the Chats tab: message one member or
+  /// broadcast to an audience. Admin-only (gated by `_isCampyAdmin`).
+  Future<void> _openAdminInbox() async {
+    final client = widget.client;
+    if (client == null) return;
+    await Navigator.of(context).push<void>(
+      MaterialPageRoute<void>(builder: (_) => AdminInboxPage(client: client)),
+    );
   }
 
   /// Loads the caller's storefront, if they have created one.
@@ -1755,7 +1927,7 @@ class _CampyHomeState extends State<CampyHome> {
     final rows = await client
         .from('listings')
         .select(
-          'id,title,description,price,is_free,is_rent,item_condition,pickup_location,quantity_available,category_id,place_position,place_note,seller_id,places(name),listing_photos(storage_path,sort_order)',
+          'id,title,description,price,is_free,is_rent,item_condition,pickup_location,quantity_available,category_id,place_position,place_note,seller_id,places(name),listing_photos(storage_path,sort_order),payment_timing,item_format,digital_file_path,digital_file_name',
         )
         .inFilter('id', savedIds);
     final sellerNames = await _fetchSellerNames(
@@ -1806,7 +1978,7 @@ class _CampyHomeState extends State<CampyHome> {
     final rows = await client
         .from('listings')
         .select(
-          'id,title,description,price,is_free,is_rent,item_condition,pickup_location,quantity_available,category_id,place_position,place_note,seller_id,places(name),listing_photos(storage_path,sort_order)',
+          'id,title,description,price,is_free,is_rent,item_condition,pickup_location,quantity_available,category_id,place_position,place_note,seller_id,places(name),listing_photos(storage_path,sort_order),payment_timing,item_format,digital_file_path,digital_file_name',
         )
         .eq('seller_id', userId)
         .eq('status', 'active')
@@ -1924,7 +2096,48 @@ class _CampyHomeState extends State<CampyHome> {
           '${listing.title} ${listing.category}'.toLowerCase().contains(query);
       return categoryMatches && queryMatches;
     }).toList();
-    return _arrangeFeed(matched);
+    final arranged = _arrangeFeed(matched);
+    if (query.isEmpty) return arranged;
+    // Products from a store whose name matches the search float to the top so
+    // searching "campus tech" surfaces that store's items first.
+    final storeOwners = {
+      for (final shop in _matchingShops)
+        if (shop.ownerId.isNotEmpty) shop.ownerId,
+    };
+    if (storeOwners.isEmpty) return arranged;
+    final fromStores = <_Listing>[];
+    final rest = <_Listing>[];
+    for (final listing in arranged) {
+      final isStoreProduct =
+          listing.sellerId != null && storeOwners.contains(listing.sellerId);
+      (isStoreProduct ? fromStores : rest).add(listing);
+    }
+    return [...fromStores, ...rest];
+  }
+
+  /// Stores whose name or blurb matches the current search text. Empty when
+  /// there is no query, so the store rail keeps its normal spot on the home
+  /// page until the member actually searches.
+  List<VendorShop> get _matchingShops {
+    final query = _searchController.text.trim().toLowerCase();
+    if (query.isEmpty) return const [];
+    return [
+      for (final shop in _shops)
+        if ('${shop.name} ${shop.about}'.toLowerCase().contains(query)) shop,
+    ];
+  }
+
+  /// Loads the campus stores once so a search can list them above listings.
+  Future<void> _loadShops() async {
+    final client = widget.client;
+    if (client == null) return;
+    try {
+      final shops = await VendorService(client: client).featuredShops();
+      if (!mounted) return;
+      setState(() => _shops = shops);
+    } catch (_) {
+      // The rail still loads its own copy; search simply shows no stores.
+    }
   }
 
   /// Home feed order. Nearby campuses stay at the top. Listings from farther
@@ -2000,7 +2213,7 @@ class _CampyHomeState extends State<CampyHome> {
       final rows = await client
           .from('listings')
           .select(
-            'id,title,description,price,is_free,is_rent,item_condition,pickup_location,quantity_available,category_id,place_position,place_note,seller_id,university_id,places(name),listing_photos(storage_path,sort_order)',
+            'id,title,description,price,is_free,is_rent,item_condition,pickup_location,quantity_available,category_id,place_position,place_note,seller_id,university_id,places(name),listing_photos(storage_path,sort_order),payment_timing,item_format,digital_file_path,digital_file_name',
           )
           .eq('status', 'active')
           .gt('quantity_available', 0)
@@ -2078,7 +2291,7 @@ class _CampyHomeState extends State<CampyHome> {
       final rows = await client
           .from('wanted_posts')
           .select(
-            'id,title,description,budget_min,budget_max,category_id,user_id,university_id,place_position,place_note,status,created_at',
+            'id,title,description,budget_min,budget_max,category_id,user_id,university_id,place_position,place_note,status,post_type,share_count,created_at',
           )
           .eq('status', 'open')
           .order('created_at', ascending: false)
@@ -2103,6 +2316,41 @@ class _CampyHomeState extends State<CampyHome> {
           // Names are optional. The requests themselves still load.
         }
       }
+      // Social counters. Optional: a database without the social migration
+      // simply shows zeroes instead of failing the whole page.
+      final postIds = rows
+          .map((row) => row['id'] as String?)
+          .whereType<String>()
+          .toList();
+      final myId = client.auth.currentUser?.id;
+      final likeCounts = <String, int>{};
+      final commentCounts = <String, int>{};
+      final likedIds = <String>{};
+      if (postIds.isNotEmpty) {
+        try {
+          final likes = await client
+              .from('wanted_post_likes')
+              .select('post_id,user_id')
+              .inFilter('post_id', postIds);
+          for (final like in likes) {
+            final postId = like['post_id'] as String?;
+            if (postId == null) continue;
+            likeCounts[postId] = (likeCounts[postId] ?? 0) + 1;
+            if (myId != null && like['user_id'] == myId) likedIds.add(postId);
+          }
+          final comments = await client
+              .from('wanted_post_comments')
+              .select('post_id')
+              .inFilter('post_id', postIds);
+          for (final comment in comments) {
+            final postId = comment['post_id'] as String?;
+            if (postId == null) continue;
+            commentCounts[postId] = (commentCounts[postId] ?? 0) + 1;
+          }
+        } catch (_) {
+          // Counters are cosmetic; show the posts anyway.
+        }
+      }
       if (!mounted) return;
       setState(() {
         _isLoadingWanted = false;
@@ -2115,20 +2363,54 @@ class _CampyHomeState extends State<CampyHome> {
                 categoryNames: categoryNames,
                 categorySlugs: categorySlugs,
                 authorById: authorById,
+                likeCounts: likeCounts,
+                commentCounts: commentCounts,
+                likedIds: likedIds,
               ),
             ),
           );
       });
+      unawaited(_saveWantedCache());
     } on PostgrestException catch (error) {
       if (mounted) {
         setState(() => _isLoadingWanted = false);
         _showMessage(error.message);
       }
+      unawaited(_loadCachedWanted());
     } catch (_) {
       if (mounted) {
         setState(() => _isLoadingWanted = false);
         _showMessage('Could not load requests. Pull to retry.');
       }
+      unawaited(_loadCachedWanted());
+    }
+  }
+
+  /// Persists the visible wants/gigs so they survive a cold, offline start.
+  Future<void> _saveWantedCache() async {
+    try {
+      await OfflineCache.put(OfflineCacheKeys.wantedPosts, [
+        for (final post in _wantedPosts.take(60)) post.toCacheJson(),
+      ]);
+    } catch (_) {
+      // Caching is best-effort.
+    }
+  }
+
+  /// Fills the Wanted tab from the cache when the network is unavailable.
+  Future<void> _loadCachedWanted() async {
+    if (!mounted || _wantedPosts.isNotEmpty) return;
+    try {
+      final raw = OfflineCache.read(OfflineCacheKeys.wantedPosts);
+      if (raw is! List) return;
+      final cached = [
+        for (final entry in raw)
+          if (entry is Map) _WantedPost.fromCacheJson(entry.cast<String, dynamic>()),
+      ].where((post) => post.id.isNotEmpty).toList();
+      if (!mounted || cached.isEmpty || _wantedPosts.isNotEmpty) return;
+      setState(() => _wantedPosts.addAll(cached));
+    } catch (_) {
+      // A corrupt cache is not worth surfacing.
     }
   }
 
@@ -2137,6 +2419,9 @@ class _CampyHomeState extends State<CampyHome> {
     required Map<String, String> categoryNames,
     Map<String, String> categorySlugs = const {},
     required Map<String, Map<String, dynamic>> authorById,
+    Map<String, int> likeCounts = const {},
+    Map<String, int> commentCounts = const {},
+    Set<String> likedIds = const {},
   }) {
     final categoryId = row['category_id'] as String?;
     final slug = categoryId == null ? null : categorySlugs[categoryId];
@@ -2162,8 +2447,9 @@ class _CampyHomeState extends State<CampyHome> {
               ? placePosition
               : null);
     final photoPath = author?['photo_url'] as String?;
+    final postId = row['id'] as String;
     return _WantedPost(
-      id: row['id'] as String,
+      id: postId,
       title: row['title'] as String? ?? 'Request',
       category:
           _categoryDisplayBySlug[slug] ?? categoryNames[categoryId] ?? 'Other',
@@ -2176,6 +2462,11 @@ class _CampyHomeState extends State<CampyHome> {
           : _storage.publicUrl(photoPath),
       placeLabel: placeLabel,
       createdAt: DateTime.tryParse(row['created_at'] as String? ?? ''),
+      postType: row['post_type'] as String? ?? 'wanted',
+      likeCount: likeCounts[postId] ?? 0,
+      commentCount: commentCounts[postId] ?? 0,
+      shareCount: (row['share_count'] as num?)?.toInt() ?? 0,
+      liked: likedIds.contains(postId),
     );
   }
 
@@ -2250,6 +2541,10 @@ class _CampyHomeState extends State<CampyHome> {
       sellerId: sellerId,
       sellerName: sellerId == null ? null : sellerNames[sellerId],
       universityId: row['university_id'] as String?,
+      allowPayOnDelivery: row['payment_timing'] == 'on_delivery',
+      bookFormat: row['item_format'] as String?,
+      digitalFilePath: row['digital_file_path'] as String?,
+      digitalFileName: row['digital_file_name'] as String?,
     );
   }
 
@@ -2266,8 +2561,12 @@ class _CampyHomeState extends State<CampyHome> {
       return;
     }
     final total = listing.isFree ? 0 : listing.priceUgx * quantity;
+    // Pay-on-delivery listings are never charged up front: the order is sent
+    // to the seller, who approves it, and a chat opens so they can arrange
+    // hand-off and payment.
+    final payOnDelivery = listing.allowPayOnDelivery && total > 0;
     try {
-      if (total <= 0) {
+      if (total <= 0 || payOnDelivery) {
         await client.rpc(
           'create_purchase_request',
           params: {'p_listing_id': listing.id, 'p_quantity': quantity},
@@ -2309,13 +2608,30 @@ class _CampyHomeState extends State<CampyHome> {
         }
       }
       if (mounted) {
-        Navigator.of(context).pop();
-        _showMessage(
-          total <= 0
-              ? 'Request sent. The seller has been notified.'
-              : 'Payment received. The seller has been notified.',
-        );
+        if (payOnDelivery) {
+          _showMessage(
+            'Order requested — pay the seller when you collect it.',
+          );
+        } else {
+          Navigator.of(context).pop();
+          _showMessage(
+            total <= 0
+                ? 'Request sent. The seller has been notified.'
+                : 'Payment received. The seller has been notified.',
+          );
+        }
         await _loadListings();
+      }
+      if (payOnDelivery && mounted) {
+        final sellerId = listing.sellerId;
+        if (sellerId != null && sellerId.isNotEmpty) {
+          // Opens (or starts) the chat with the seller; this also dismisses
+          // the purchase sheet.
+          await _startDirectConversation(
+            sellerId,
+            listing.sellerName ?? 'the seller',
+          );
+        }
       }
     } on PaymentDeclinedException catch (error) {
       if (mounted) _showMessage(error.message, isError: true);
@@ -2365,10 +2681,23 @@ class _CampyHomeState extends State<CampyHome> {
           'p_place_note': draft.placeNote,
           'p_tutor_course': draft.tutorCourse,
           'p_is_rent': draft.isRent,
+          'p_payment_timing': draft.paymentTiming,
+          'p_item_format': draft.itemFormat,
         },
       ) as String?;
       if (listingId != null && draft.photos.isNotEmpty) {
         await _uploadListingPhotos(client, user.id, listingId, draft.photos);
+      }
+      if (listingId != null &&
+          draft.digitalFileBytes != null &&
+          (draft.digitalFileName ?? '').isNotEmpty) {
+        await _uploadListingDigitalFile(
+          client,
+          user.id,
+          listingId,
+          draft.digitalFileBytes!,
+          draft.digitalFileName!,
+        );
       }
       if (draft.placeId != null) unawaited(_recordPlaceUse(draft.placeId!));
       await _loadListings();
@@ -2405,11 +2734,18 @@ class _CampyHomeState extends State<CampyHome> {
           'p_place_id': draft.placeId,
           'p_place_position': draft.placePosition,
           'p_place_note': draft.placeNote,
+          'p_post_type': draft.postType,
         },
       );
       if (draft.placeId != null) unawaited(_recordPlaceUse(draft.placeId!));
       unawaited(_loadWantedPosts());
-      if (mounted) _showMessage('Your request is live.');
+      if (mounted) {
+        _showMessage(
+          draft.postType == 'gig'
+              ? 'Your gig is live.'
+              : 'Your request is live.',
+        );
+      }
     } on PostgrestException catch (error) {
       if (mounted) _showMessage(error.message);
     } catch (_) {
@@ -2456,7 +2792,53 @@ class _CampyHomeState extends State<CampyHome> {
     }
   }
 
-  void _openPurchaseSheet(_Listing listing) {
+  /// Uploads a soft-copy book file and records its path on the listing so a
+  /// paying buyer can download it later. Failures never block publishing.
+  Future<void> _uploadListingDigitalFile(
+    SupabaseClient client,
+    String userId,
+    String listingId,
+    Uint8List bytes,
+    String fileName,
+  ) async {
+    try {
+      final safeName = fileName.replaceAll(RegExp(r'[^\w.\-]'), '_');
+      final path = _storage.buildPath(
+        userId: userId,
+        folder: 'digital/$listingId',
+        name: '${DateTime.now().millisecondsSinceEpoch}_$safeName',
+      );
+      final contentType = safeName.toLowerCase().endsWith('.pdf')
+          ? 'application/pdf'
+          : 'application/octet-stream';
+      await _storage.upload(path: path, bytes: bytes, contentType: contentType);
+      await client.rpc(
+        'set_listing_digital_file',
+        params: {
+          'p_listing_id': listingId,
+          'p_path': path,
+          'p_name': fileName,
+        },
+      );
+    } catch (_) {
+      // The listing is still published as a soft copy without the file; the
+      // seller can re-attach it by editing, so this stays silent.
+    }
+  }
+
+  Future<void> _openPurchaseSheet(_Listing listing) async {
+    // Resolve the seller's public store, when they have one, so the details
+    // view can offer a "View store" shortcut.
+    String? shopId;
+    final client = widget.client;
+    if (client != null && (listing.sellerId ?? '').isNotEmpty) {
+      try {
+        shopId = await VendorService(client: client).shopIdForListing(listing.id);
+      } catch (_) {
+        shopId = null;
+      }
+    }
+    if (!mounted) return;
     showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
@@ -2469,8 +2851,91 @@ class _CampyHomeState extends State<CampyHome> {
         onSendInChat: widget.client?.auth.currentUser == null
             ? null
             : () => _shareToChat(_listingShareText(listing)),
+        onDownloadSoftCopy: listing.isDigital
+            ? () => _downloadSoftCopy(listing)
+            : null,
+        onViewStore: shopId == null
+            ? null
+            : () {
+                Navigator.of(context).pop();
+                _openStore(shopId!);
+              },
       ),
     );
+  }
+
+  /// Opens a public vendor store.
+  void _openStore(String shopId, {VendorShop? shop}) {
+    Navigator.of(context).push<void>(
+      MaterialPageRoute<void>(
+        builder: (_) => StorePage(shopId: shopId, initialShop: shop),
+      ),
+    );
+  }
+
+  /// Opens the downloadable soft-copy file for [listing] from product details.
+  ///
+  /// A free book downloads for anyone. A paid book only downloads once the
+  /// signed-in buyer has a paid order for that listing (wallet or mobile
+  /// money), which is what "available after payment" means in practice.
+  Future<void> _downloadSoftCopy(_Listing listing) async {
+    final client = widget.client;
+    final path = listing.digitalFilePath;
+    if (client == null || path == null || path.isEmpty) {
+      _showMessage('This download is unavailable right now.');
+      return;
+    }
+    final user = client.auth.currentUser;
+    if (!listing.isFree) {
+      if (user == null) {
+        _showMessage('Sign in and place a paid order to download this book.');
+        return;
+      }
+      final entitled = await _hasDigitalEntitlement(client, listing.id, user.id);
+      if (!mounted) return;
+      if (!entitled) {
+        _showMessage('Complete your payment to download this book.');
+        return;
+      }
+    }
+    try {
+      // A short-lived signed URL keeps the stored path from being a permanent
+      // public link.
+      final url = await client.storage
+          .from(StorageService.bucket)
+          .createSignedUrl(path, 120);
+      if (!mounted) return;
+      final opened = await launchUrl(
+        Uri.parse(url),
+        mode: LaunchMode.externalApplication,
+      );
+      if (!opened && mounted) {
+        _showMessage('Could not open the file. Please try again.');
+      }
+    } catch (_) {
+      if (mounted) _showMessage('Could not open the file. Please try again.');
+    }
+  }
+
+  /// True when [userId] has paid (or completed) an order for [listingId].
+  Future<bool> _hasDigitalEntitlement(
+    SupabaseClient client,
+    String listingId,
+    String userId,
+  ) async {
+    try {
+      final row = await client
+          .from('deals')
+          .select('id,paid_at,status')
+          .eq('listing_id', listingId)
+          .eq('buyer_id', userId)
+          .limit(1)
+          .maybeSingle();
+      if (row == null) return false;
+      return row['paid_at'] != null || row['status'] == 'completed';
+    } catch (_) {
+      return false;
+    }
   }
 
   /// Surfaces a short message through the app-wide top toast rather than a
@@ -2507,7 +2972,7 @@ class _CampyHomeState extends State<CampyHome> {
       final row = await client
           .from('listings')
           .select(
-            'id,title,description,price,is_free,is_rent,item_condition,pickup_location,quantity_available,category_id,place_position,place_note,seller_id,places(name),listing_photos(storage_path,sort_order)',
+            'id,title,description,price,is_free,is_rent,item_condition,pickup_location,quantity_available,category_id,place_position,place_note,seller_id,places(name),listing_photos(storage_path,sort_order),payment_timing,item_format,digital_file_path,digital_file_name',
           )
           .eq('id', listingId)
           .maybeSingle();
@@ -2896,18 +3361,23 @@ class _CampyHomeState extends State<CampyHome> {
     );
   }
 
-  void _openWantedForm() {
+  void _openWantedForm({String initialPostType = 'wanted'}) {
+    final isGig = initialPostType == 'gig';
     showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
       useSafeArea: true,
       backgroundColor: Theme.of(context).colorScheme.surface,
       builder: (context) => _DraftForm(
-        title: 'Post a request',
-        fieldLabel: 'What are you looking for?',
-        submitLabel: 'Post request',
+        title: isGig ? 'Post a gig' : 'Post a request',
+        fieldLabel: isGig
+            ? 'What gig are you offering?'
+            : 'What are you looking for?',
+        submitLabel: isGig ? 'Post gig' : 'Post request',
         showPickupLocation: false,
         showPlaceLocation: true,
+        showPostType: true,
+        initialPostType: initialPostType,
         service: _places,
         universityId: _myUniversityId,
         universityName: _myUniversityName,
@@ -2923,12 +3393,15 @@ class _CampyHomeState extends State<CampyHome> {
     final isVendor = _myAccountType == 'vendor';
     final pages = [
       _buildHome(),
-      (isVendor && client != null)
+      (isVendor && client != null && !_vendorCommunityView)
           ? BusinessHub(
               client: client,
               universityId: _myUniversityId,
               universityName: _myUniversityName,
               onSell: _openSellForm,
+              onOpenWants: () =>
+                  setState(() => _vendorCommunityView = true),
+              onPostGig: () => _openWantedForm(initialPostType: 'gig'),
             )
           : _buildWanted(),
       const SizedBox.shrink(),
@@ -3075,10 +3548,46 @@ class _CampyHomeState extends State<CampyHome> {
     ),
   );
 
+  /// Store matches shown above the listings while a search is active, so a
+  /// member can jump straight to a shop that sells what they typed.
+  Widget _storeSearchResults(List<VendorShop> shops) => Card(
+    margin: EdgeInsets.zero,
+    clipBehavior: Clip.antiAlias,
+    child: Column(
+      children: [
+        for (var i = 0; i < shops.length; i++) ...[
+          ListTile(
+            leading: CircleAvatar(
+              backgroundColor: _orange.withValues(alpha: 0.12),
+              child: const Icon(Icons.storefront_rounded, color: _orange),
+            ),
+            title: _VerifiedName(
+              name: shops[i].name,
+              verified: shops[i].isVerified,
+              style: const TextStyle(fontWeight: FontWeight.w800),
+            ),
+            subtitle: shops[i].about.trim().isEmpty
+                ? null
+                : Text(
+                    shops[i].about.trim(),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+            trailing: const Icon(Icons.chevron_right_rounded),
+            onTap: () => _openStore(shops[i].id, shop: shops[i]),
+          ),
+          if (i != shops.length - 1) const Divider(height: 1),
+        ],
+      ],
+    ),
+  );
+
   Widget _buildHome() {
     final theme = Theme.of(context);
     final dark = theme.brightness == Brightness.dark;
     final listings = _visibleListings;
+    final searching = _searchController.text.trim().isNotEmpty;
+    final storeMatches = _matchingShops;
     return _pageContent(
       ListView(
         padding: const EdgeInsets.fromLTRB(18, 8, 18, 28),
@@ -3105,7 +3614,18 @@ class _CampyHomeState extends State<CampyHome> {
               ),
             ),
           ),
-          if (widget.client != null) ...[
+          if (searching && storeMatches.isNotEmpty) ...[
+            const SizedBox(height: 18),
+            Text(
+              'Stores',
+              style: theme.textTheme.titleMedium?.copyWith(
+                fontWeight: FontWeight.w900,
+              ),
+            ),
+            const SizedBox(height: 10),
+            _storeSearchResults(storeMatches),
+          ],
+          if (!searching && widget.client != null) ...[
             const SizedBox(height: 18),
             HomeBannerCarousel(
               client: widget.client!,
@@ -3113,23 +3633,32 @@ class _CampyHomeState extends State<CampyHome> {
               onOpen: _openActiveAd,
             ),
           ],
-          if (widget.client != null) ...[
+          if (!searching && widget.client != null) ...[
             const SizedBox(height: 18),
             HomeEventsRail(
               client: widget.client!,
               universityId: _myUniversityId,
             ),
           ],
-          const SizedBox(height: 18),
-          if (widget.client != null)
-            HomeSpotlight(
+          if (!searching && widget.client != null) ...[
+            HomeStoreRail(
               client: widget.client!,
-              universityId: _myUniversityId,
-              onOpen: _openActiveAd,
-              fallback: _WelcomeBanner(onSell: _openSellForm),
-            )
-          else
-            _WelcomeBanner(onSell: _openSellForm),
+              onOpenListing: _openListingById,
+              onOpenStore: (shop) => _openStore(shop.id, shop: shop),
+            ),
+          ],
+          if (!searching) ...[
+            const SizedBox(height: 18),
+            if (widget.client != null)
+              HomeSpotlight(
+                client: widget.client!,
+                universityId: _myUniversityId,
+                onOpen: _openActiveAd,
+                fallback: _WelcomeBanner(onSell: _openSellForm),
+              )
+            else
+              _WelcomeBanner(onSell: _openSellForm),
+          ],
           if (_featuredAds.isNotEmpty) ...[
             const SizedBox(height: 20),
             FeaturedVendorRail(ads: _featuredAds, onOpen: _openActiveAd),
@@ -3245,9 +3774,13 @@ class _CampyHomeState extends State<CampyHome> {
 
   Widget _buildWanted() {
     final query = _wantedSearchController.text.trim().toLowerCase();
+    Iterable<_WantedPost> scoped = _wantedPosts;
+    if (_wantedFilter != 'all') {
+      scoped = scoped.where((post) => post.postType == _wantedFilter);
+    }
     final posts = query.isEmpty
-        ? _wantedPosts
-        : _wantedPosts.where((post) {
+        ? scoped.toList()
+        : scoped.where((post) {
             final haystack = [
               post.title,
               post.description,
@@ -3263,11 +3796,25 @@ class _CampyHomeState extends State<CampyHome> {
       ListView(
         padding: const EdgeInsets.fromLTRB(18, 18, 18, 28),
         children: [
+          if (_vendorCommunityView)
+            Align(
+              alignment: Alignment.centerLeft,
+              child: TextButton.icon(
+                onPressed: () => setState(() => _vendorCommunityView = false),
+                icon: const Icon(Icons.arrow_back_rounded, size: 18),
+                label: const Text('Business'),
+                style: TextButton.styleFrom(
+                  padding: const EdgeInsets.symmetric(horizontal: 8),
+                  minimumSize: const Size(0, 32),
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                ),
+              ),
+            ),
           Row(
             children: [
               Expanded(
                 child: Text(
-                  'Wanted',
+                  'Wants & Gigs',
                   style: Theme.of(context).textTheme.headlineMedium?.copyWith(
                     fontWeight: FontWeight.w900,
                   ),
@@ -3276,13 +3823,13 @@ class _CampyHomeState extends State<CampyHome> {
               FilledButton.icon(
                 onPressed: _openWantedForm,
                 icon: const Icon(Icons.add_rounded, size: 20),
-                label: const Text('Post a request'),
+                label: const Text('Post'),
               ),
             ],
           ),
           const SizedBox(height: 8),
           Text(
-            'Ask your campus. Find your thing.',
+            'Ask your campus, or offer a gig. Find your thing.',
             style: Theme.of(context).textTheme.bodyMedium?.copyWith(
               color: Theme.of(context).colorScheme.onSurfaceVariant,
             ),
@@ -3306,6 +3853,17 @@ class _CampyHomeState extends State<CampyHome> {
                     ),
             ),
           ),
+          const SizedBox(height: 12),
+          SegmentedButton<String>(
+            segments: const [
+              ButtonSegment(value: 'all', label: Text('All')),
+              ButtonSegment(value: 'wanted', label: Text('Wants')),
+              ButtonSegment(value: 'gig', label: Text('Gigs')),
+            ],
+            selected: {_wantedFilter},
+            onSelectionChanged: (value) =>
+                setState(() => _wantedFilter = value.first),
+          ),
           const SizedBox(height: 18),
           if (_isLoadingWanted && _wantedPosts.isEmpty)
             const Padding(
@@ -3315,17 +3873,18 @@ class _CampyHomeState extends State<CampyHome> {
           else if (_wantedPosts.isEmpty)
             _EmptyState(
               icon: Icons.campaign_outlined,
-              title: 'No requests yet',
-              message: 'No requests have been posted here yet.',
-              actionLabel: 'Post a request',
+              title: 'Nothing here yet',
+              message: 'No wants or gigs have been posted here yet.',
+              actionLabel: 'Post',
               onAction: _openWantedForm,
             )
           else if (posts.isEmpty)
             _EmptyState(
               icon: Icons.search_off_rounded,
               title: 'No matches',
-              message:
-                  'No requests match "${_wantedSearchController.text.trim()}".',
+              message: query.isEmpty
+                  ? 'No ${_wantedFilter == 'gig' ? 'gigs' : 'wants'} yet.'
+                  : 'Nothing matches "${_wantedSearchController.text.trim()}".',
             )
           else
             for (final post in posts) ...[
@@ -3393,7 +3952,17 @@ class _CampyHomeState extends State<CampyHome> {
                       ],
                     ),
                   ),
-                  _pill(post.category, _teal),
+                  Column(
+                    crossAxisAlignment: CrossAxisAlignment.end,
+                    children: [
+                      _pill(
+                        post.isGig ? 'Gig' : 'Want',
+                        post.isGig ? _orange : _teal,
+                      ),
+                      const SizedBox(height: 4),
+                      _pill(post.category, _navy),
+                    ],
+                  ),
                 ],
               ),
               const SizedBox(height: 12),
@@ -3422,17 +3991,38 @@ class _CampyHomeState extends State<CampyHome> {
                     _iconLabel(Icons.place_outlined, post.placeLabel!),
                 ],
               ),
-              const SizedBox(height: 8),
-              Align(
-                alignment: Alignment.centerRight,
-                child: TextButton.icon(
-                  onPressed: () => _startDirectConversation(
-                    post.authorId,
-                    name,
+              const SizedBox(height: 6),
+              Row(
+                children: [
+                  _wantedAction(
+                    icon: post.liked
+                        ? Icons.favorite_rounded
+                        : Icons.favorite_border_rounded,
+                    label: '${post.likeCount}',
+                    color: post.liked ? _orange : null,
+                    onTap: () => _toggleWantedLike(post),
                   ),
-                  icon: const Icon(Icons.chat_bubble_outline_rounded, size: 18),
-                  label: const Text('Message'),
-                ),
+                  _wantedAction(
+                    icon: Icons.mode_comment_outlined,
+                    label: '${post.commentCount}',
+                    onTap: () => _openWantedPostSheet(post),
+                  ),
+                  _wantedAction(
+                    icon: Icons.ios_share_rounded,
+                    label: '${post.shareCount}',
+                    onTap: () => _shareWantedPost(post),
+                  ),
+                  const Spacer(),
+                  TextButton.icon(
+                    onPressed: () =>
+                        _startDirectConversation(post.authorId, name),
+                    icon: const Icon(
+                      Icons.chat_bubble_outline_rounded,
+                      size: 18,
+                    ),
+                    label: const Text('Message'),
+                  ),
+                ],
               ),
             ],
           ),
@@ -3441,12 +4031,332 @@ class _CampyHomeState extends State<CampyHome> {
     );
   }
 
-  /// Full detail of a request, with a direct shortcut to its author.
-  void _openWantedPostSheet(_WantedPost post) {
+  /// Full detail of a request, with social actions and a comment thread.
+  void _openWantedPostSheet(_WantedPost initial) {
     final theme = Theme.of(context);
-    final name = (post.authorName?.trim().isNotEmpty ?? false)
-        ? post.authorName!.trim()
-        : 'A student';
+    final client = widget.client;
+    showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
+      backgroundColor: theme.colorScheme.surface,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+      ),
+      builder: (sheetContext) => StatefulBuilder(
+        builder: (sheetContext, setSheetState) {
+          // Re-read the latest copy so likes/shares made inside the sheet (or
+          // on the card behind it) are reflected here.
+          final post = _wantedPosts.firstWhere(
+            (candidate) => candidate.id == initial.id,
+            orElse: () => initial,
+          );
+          final name = (post.authorName?.trim().isNotEmpty ?? false)
+              ? post.authorName!.trim()
+              : 'A student';
+          return Padding(
+            padding: EdgeInsets.fromLTRB(
+              20,
+              20,
+              20,
+              MediaQuery.of(sheetContext).viewInsets.bottom + 24,
+            ),
+            child: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Center(
+                    child: Container(
+                      width: 40,
+                      height: 4,
+                      decoration: BoxDecoration(
+                        color: theme.dividerColor,
+                        borderRadius: BorderRadius.circular(2),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 16),
+                  Row(
+                    children: [
+                      _WantedAvatar(
+                        post: post,
+                        radius: 24,
+                        onTap: () {
+                          Navigator.of(sheetContext).pop();
+                          unawaited(_openProfileById(post.authorId));
+                        },
+                      ),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              name,
+                              style: theme.textTheme.titleMedium?.copyWith(
+                                fontWeight: FontWeight.w900,
+                              ),
+                            ),
+                            if (post.createdAt != null)
+                              Text(
+                                _relativeTime(post.createdAt!),
+                                style: theme.textTheme.bodySmall?.copyWith(
+                                  color: theme.colorScheme.onSurfaceVariant,
+                                ),
+                              ),
+                          ],
+                        ),
+                      ),
+                      _pill(
+                        post.isGig ? 'Gig' : 'Want',
+                        post.isGig ? _orange : _teal,
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 18),
+                  Text(
+                    post.title,
+                    style: theme.textTheme.headlineSmall?.copyWith(
+                      fontWeight: FontWeight.w900,
+                    ),
+                  ),
+                  const SizedBox(height: 6),
+                  _pill(post.category, _navy),
+                  const SizedBox(height: 12),
+                  _iconLabel(Icons.payments_outlined, post.budget),
+                  if (post.placeLabel != null) ...[
+                    const SizedBox(height: 6),
+                    _iconLabel(Icons.place_outlined, post.placeLabel!),
+                  ],
+                  if (post.description.trim().isNotEmpty) ...[
+                    const SizedBox(height: 16),
+                    Text(post.description, style: theme.textTheme.bodyLarge),
+                  ],
+                  const SizedBox(height: 12),
+                  Row(
+                    children: [
+                      _wantedAction(
+                        icon: post.liked
+                            ? Icons.favorite_rounded
+                            : Icons.favorite_border_rounded,
+                        label: '${post.likeCount}',
+                        color: post.liked ? _orange : null,
+                        onTap: () async {
+                          await _toggleWantedLike(post);
+                          if (sheetContext.mounted) setSheetState(() {});
+                        },
+                      ),
+                      _wantedAction(
+                        icon: Icons.mode_comment_outlined,
+                        label: '${post.commentCount}',
+                        onTap: () => _openWantedComments(post),
+                      ),
+                      _wantedAction(
+                        icon: Icons.ios_share_rounded,
+                        label: '${post.shareCount}',
+                        onTap: () async {
+                          await _shareWantedPost(post);
+                          if (sheetContext.mounted) setSheetState(() {});
+                        },
+                      ),
+                    ],
+                  ),
+                  if (client != null) ...[
+                    const Divider(height: 28),
+                    Row(
+                      children: [
+                        Text(
+                          'Comments',
+                          style: theme.textTheme.titleSmall?.copyWith(
+                            fontWeight: FontWeight.w900,
+                          ),
+                        ),
+                        const Spacer(),
+                        Text(
+                          '${post.commentCount}',
+                          style: theme.textTheme.bodySmall?.copyWith(
+                            color: theme.colorScheme.onSurfaceVariant,
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 8),
+                    _WantedComments(
+                      client: client,
+                      postId: post.id,
+                      onCountChanged: (count) {
+                        final index = _wantedPosts.indexWhere(
+                          (candidate) => candidate.id == post.id,
+                        );
+                        if (index >= 0 && mounted) {
+                          setState(
+                            () => _wantedPosts[index] = _wantedPosts[index]
+                                .copyWith(commentCount: count),
+                          );
+                        }
+                        if (sheetContext.mounted) setSheetState(() {});
+                      },
+                    ),
+                  ],
+                  const SizedBox(height: 22),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: OutlinedButton.icon(
+                          onPressed: () {
+                            Navigator.of(sheetContext).pop();
+                            unawaited(_openProfileById(post.authorId));
+                          },
+                          icon: const Icon(Icons.person_outline_rounded),
+                          label: const Text('View profile'),
+                        ),
+                      ),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: FilledButton.icon(
+                          onPressed: () {
+                            Navigator.of(sheetContext).pop();
+                            unawaited(
+                              _startDirectConversation(post.authorId, name),
+                            );
+                          },
+                          icon: const Icon(Icons.chat_bubble_outline_rounded),
+                          label: const Text('Message'),
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+          );
+        },
+      ),
+    );
+  }
+
+  /// A compact icon + count action used on wanted cards and in the detail sheet.
+  Widget _wantedAction({
+    required IconData icon,
+    required String label,
+    required VoidCallback onTap,
+    Color? color,
+  }) {
+    final effective = color ?? Theme.of(context).colorScheme.onSurfaceVariant;
+    return InkWell(
+      borderRadius: BorderRadius.circular(20),
+      onTap: onTap,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(icon, size: 18, color: effective),
+            const SizedBox(width: 4),
+            Text(
+              label,
+              style: TextStyle(
+                fontSize: 12,
+                fontWeight: FontWeight.w700,
+                color: effective,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  /// Toggles the signed-in member's like on a wanted post, optimistically.
+  Future<void> _toggleWantedLike(_WantedPost post) async {
+    final client = widget.client;
+    if (client == null) return;
+    if (client.auth.currentUser == null) {
+      _showMessage('Sign in to like posts.');
+      return;
+    }
+    final index = _wantedPosts.indexWhere((candidate) => candidate.id == post.id);
+    if (index < 0) return;
+    final before = _wantedPosts[index];
+    setState(() {
+      _wantedPosts[index] = before.copyWith(
+        liked: !before.liked,
+        likeCount: before.liked
+            ? (before.likeCount - 1).clamp(0, 1 << 30)
+            : before.likeCount + 1,
+      );
+    });
+    try {
+      final result = await client.rpc(
+        'toggle_wanted_like',
+        params: {'p_post_id': post.id},
+      );
+      if (!mounted) return;
+      final map = result is Map ? Map<String, dynamic>.from(result) : null;
+      final current = _wantedPosts.indexWhere(
+        (candidate) => candidate.id == post.id,
+      );
+      if (map != null && current >= 0) {
+        setState(() {
+          _wantedPosts[current] = _wantedPosts[current].copyWith(
+            liked: map['liked'] == true,
+            likeCount:
+                (map['like_count'] as num?)?.toInt() ??
+                _wantedPosts[current].likeCount,
+          );
+        });
+      }
+    } catch (error) {
+      if (!mounted) return;
+      final current = _wantedPosts.indexWhere(
+        (candidate) => candidate.id == post.id,
+      );
+      if (current >= 0) setState(() => _wantedPosts[current] = before);
+      _showMessage(
+        error is PostgrestException
+            ? error.message
+            : 'Could not update your like.',
+      );
+    }
+  }
+
+  /// Shares a wanted post through the device sheet and bumps its share count.
+  Future<void> _shareWantedPost(_WantedPost post) async {
+    final body = post.description.trim();
+    await _openSystemShare(
+      title: post.title,
+      text: [
+        post.title,
+        if (body.isNotEmpty) body,
+        'On Campy — the campus marketplace.',
+      ].join('\n\n'),
+    );
+    final client = widget.client;
+    if (client == null || client.auth.currentUser == null) return;
+    try {
+      await client.rpc('record_wanted_share', params: {'p_post_id': post.id});
+      if (!mounted) return;
+      final index = _wantedPosts.indexWhere(
+        (candidate) => candidate.id == post.id,
+      );
+      if (index >= 0) {
+        setState(
+          () => _wantedPosts[index] = _wantedPosts[index].copyWith(
+            shareCount: _wantedPosts[index].shareCount + 1,
+          ),
+        );
+      }
+    } catch (_) {
+      // Sharing already succeeded; the counter is best-effort.
+    }
+  }
+
+  /// Opens the comment thread for a post in its own sheet.
+  void _openWantedComments(_WantedPost post) {
+    final client = widget.client;
+    if (client == null) return;
+    final theme = Theme.of(context);
     showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
@@ -3458,105 +4368,42 @@ class _CampyHomeState extends State<CampyHome> {
       builder: (sheetContext) => Padding(
         padding: EdgeInsets.fromLTRB(
           20,
+          16,
           20,
-          20,
-          MediaQuery.of(sheetContext).viewInsets.bottom + 24,
+          MediaQuery.of(sheetContext).viewInsets.bottom + 20,
         ),
-        child: SingleChildScrollView(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Center(
-                child: Container(
-                  width: 40,
-                  height: 4,
-                  decoration: BoxDecoration(
-                    color: theme.dividerColor,
-                    borderRadius: BorderRadius.circular(2),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                Text(
+                  'Comments',
+                  style: theme.textTheme.titleMedium?.copyWith(
+                    fontWeight: FontWeight.w900,
                   ),
                 ),
-              ),
-              const SizedBox(height: 16),
-              Row(
-                children: [
-                  _WantedAvatar(
-                    post: post,
-                    radius: 24,
-                    onTap: () {
-                      Navigator.of(sheetContext).pop();
-                      unawaited(_openProfileById(post.authorId));
-                    },
-                  ),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          name,
-                          style: theme.textTheme.titleMedium?.copyWith(
-                            fontWeight: FontWeight.w900,
-                          ),
-                        ),
-                        if (post.createdAt != null)
-                          Text(
-                            _relativeTime(post.createdAt!),
-                            style: theme.textTheme.bodySmall?.copyWith(
-                              color: theme.colorScheme.onSurfaceVariant,
-                            ),
-                          ),
-                      ],
-                    ),
-                  ),
-                  _pill(post.category, _teal),
-                ],
-              ),
-              const SizedBox(height: 18),
-              Text(
-                post.title,
-                style: theme.textTheme.headlineSmall?.copyWith(
-                  fontWeight: FontWeight.w900,
+                const Spacer(),
+                IconButton(
+                  tooltip: 'Close',
+                  onPressed: () => Navigator.of(sheetContext).pop(),
+                  icon: const Icon(Icons.close_rounded),
                 ),
-              ),
-              const SizedBox(height: 12),
-              _iconLabel(Icons.payments_outlined, post.budget),
-              if (post.placeLabel != null) ...[
-                const SizedBox(height: 6),
-                _iconLabel(Icons.place_outlined, post.placeLabel!),
               ],
-              if (post.description.trim().isNotEmpty) ...[
-                const SizedBox(height: 16),
-                Text(post.description, style: theme.textTheme.bodyLarge),
-              ],
-              const SizedBox(height: 22),
-              Row(
-                children: [
-                  Expanded(
-                    child: OutlinedButton.icon(
-                      onPressed: () {
-                        Navigator.of(sheetContext).pop();
-                        unawaited(_openProfileById(post.authorId));
-                      },
-                      icon: const Icon(Icons.person_outline_rounded),
-                      label: const Text('View profile'),
-                    ),
-                  ),
-                  const SizedBox(width: 10),
-                  Expanded(
-                    child: FilledButton.icon(
-                      onPressed: () {
-                        Navigator.of(sheetContext).pop();
-                        unawaited(_startDirectConversation(post.authorId, name));
-                      },
-                      icon: const Icon(Icons.chat_bubble_outline_rounded),
-                      label: const Text('Message'),
-                    ),
-                  ),
-                ],
+            ),
+            const SizedBox(height: 6),
+            Text(
+              post.title,
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+              style: theme.textTheme.bodyMedium?.copyWith(
+                color: theme.colorScheme.onSurfaceVariant,
               ),
-            ],
-          ),
+            ),
+            const SizedBox(height: 12),
+            _WantedComments(client: client, postId: post.id),
+          ],
         ),
       ),
     );
@@ -3621,6 +4468,16 @@ class _CampyHomeState extends State<CampyHome> {
             ),
             const SizedBox(height: 10),
             _AlertsRow(unread: _unreadNotifications, onTap: _openNotifications),
+            if (_isCampyAdmin) ...[
+              const SizedBox(height: 10),
+              _ChatShortcutRow(
+                icon: Icons.shield_outlined,
+                color: _navy,
+                title: 'Campy admin',
+                subtitle: 'Message a member or broadcast to everyone',
+                onTap: _openAdminInbox,
+              ),
+            ],
             const SizedBox(height: 10),
             _ChatShortcutRow(
               icon: Icons.confirmation_number_outlined,
@@ -3638,6 +4495,26 @@ class _CampyHomeState extends State<CampyHome> {
               onTap: _openHostEvents,
             ),
             const SizedBox(height: 20),
+            TextField(
+              controller: _chatSearchController,
+              textInputAction: TextInputAction.search,
+              onChanged: (value) => setState(() => _chatSearchQuery = value),
+              decoration: InputDecoration(
+                hintText: 'Search chats by name',
+                prefixIcon: const Icon(Icons.search_rounded),
+                suffixIcon: _chatSearchQuery.isEmpty
+                    ? null
+                    : IconButton(
+                        tooltip: 'Clear search',
+                        icon: const Icon(Icons.close_rounded),
+                        onPressed: () {
+                          _chatSearchController.clear();
+                          setState(() => _chatSearchQuery = '');
+                        },
+                      ),
+              ),
+            ),
+            const SizedBox(height: 8),
           ],
           if (client == null || userId == null)
             _EmptyState(
@@ -3654,12 +4531,27 @@ class _CampyHomeState extends State<CampyHome> {
                   .stream(primaryKey: ['id'])
                   .order('created_at', ascending: false),
               builder: (context, snapshot) {
-                final conversations = (snapshot.data ?? const [])
+                final live = (snapshot.data ?? const [])
                     .where((row) =>
                         row['participant_a'] == userId ||
                         row['participant_b'] == userId)
                     .toList();
-                if (snapshot.hasError) {
+                if (live.isNotEmpty) {
+                  unawaited(
+                    OfflineCache.put(OfflineCacheKeys.chatThreads, live),
+                  );
+                }
+                // When the stream has nothing (offline / just started) fall
+                // back to the last-known threads so Chats is not blank.
+                final cached = live.isEmpty
+                    ? _cachedChatThreads
+                    : const <Map<String, dynamic>>[];
+                final conversations = live.isNotEmpty ? live : cached;
+                final showingCached = live.isEmpty && cached.isNotEmpty;
+                // Remember this snapshot so tapping a row opens the right peer
+                // without another query, and so the search field has data.
+                _conversations = conversations;
+                if (snapshot.hasError && conversations.isEmpty) {
                   return const _EmptyState(
                     icon: Icons.cloud_off_outlined,
                     title: 'Chats unavailable',
@@ -3673,21 +4565,64 @@ class _CampyHomeState extends State<CampyHome> {
                     message: 'A chat opens when a seller accepts your order.',
                   );
                 }
+                // Warm the peer + listing-title caches; the guards inside make
+                // repeat calls free, so this is safe on every rebuild.
+                WidgetsBinding.instance.addPostFrameCallback((_) {
+                  if (!mounted) return;
+                  for (final conversation in conversations) {
+                    final peerId = _peerIdFor(conversation, userId);
+                    if (peerId != null) unawaited(_resolveChatPeer(peerId));
+                    final listingId = conversation['listing_id'] as String?;
+                    if (listingId != null) {
+                      unawaited(_resolveListingTitle(listingId));
+                    }
+                  }
+                });
+                final query = _chatSearchQuery.trim().toLowerCase();
+                final visible = query.isEmpty
+                    ? conversations
+                    : conversations.where((conversation) {
+                        final peerId = _peerIdFor(conversation, userId);
+                        final name =
+                            _chatPeers[peerId]?.name.toLowerCase() ?? '';
+                        return name.contains(query);
+                      }).toList();
+                if (visible.isEmpty) {
+                  return _EmptyState(
+                    icon: Icons.search_off_rounded,
+                    title: 'No matching chats',
+                    message: 'No chat matches "$_chatSearchQuery".',
+                  );
+                }
                 return Column(
                   children: [
-                    for (final conversation in conversations)
-                      ListTile(
-                        leading: const CircleAvatar(
-                          backgroundColor: Color(0xFFFFECDD),
-                          child: Icon(Icons.chat_bubble_outline_rounded, color: _navy),
-                        ),
-                        title: const Text('Campus order chat'),
-                        subtitle: Text('Listing ${conversation['listing_id']}'),
-                        onTap: () => _openConversation(
-                          client,
-                          conversation['id'] as String,
+                    if (showingCached)
+                      Padding(
+                        padding: const EdgeInsets.only(bottom: 10),
+                        child: Row(
+                          children: [
+                            const Icon(
+                              Icons.cloud_off_outlined,
+                              size: 16,
+                              color: _teal,
+                            ),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: Text(
+                                "Showing saved chats — you're offline.",
+                                style: Theme.of(context).textTheme.bodySmall
+                                    ?.copyWith(
+                                      color: Theme.of(
+                                        context,
+                                      ).colorScheme.onSurfaceVariant,
+                                    ),
+                              ),
+                            ),
+                          ],
                         ),
                       ),
+                    for (final conversation in visible)
+                      _buildChatRow(client, conversation, userId),
                   ],
                 );
               },
@@ -3717,16 +4652,143 @@ class _CampyHomeState extends State<CampyHome> {
   }
 
   void _openConversation(SupabaseClient client, String conversationId) {
-    showModalBottomSheet<void>(
-      context: context,
-      isScrollControlled: true,
-      useSafeArea: true,
-      backgroundColor: Theme.of(context).colorScheme.surface,
-      builder: (context) => _ConversationSheet(
-        client: client,
-        conversationId: conversationId,
+    final otherId = _conversationPeerId(conversationId);
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => _ChatPage(
+          client: client,
+          conversationId: conversationId,
+          initialPeerName: otherId == null ? null : _chatPeers[otherId]?.name,
+          onOpenProfile: (id) => unawaited(_openProfileById(id)),
+        ),
       ),
     );
+  }
+
+  /// The participant who is not [userId] on a conversation row.
+  String? _peerIdFor(Map<String, dynamic> conversation, String userId) {
+    final a = conversation['participant_a'];
+    return (a == userId ? conversation['participant_b'] : a) as String?;
+  }
+
+  /// Last-known chat threads from the offline cache, used when the realtime
+  /// stream is empty (offline or cold start).
+  List<Map<String, dynamic>> get _cachedChatThreads {
+    try {
+      final raw = OfflineCache.read(OfflineCacheKeys.chatThreads);
+      if (raw is! List) return const [];
+      return [
+        for (final entry in raw)
+          if (entry is Map) entry.cast<String, dynamic>(),
+      ];
+    } catch (_) {
+      return const [];
+    }
+  }
+
+  /// The participant who is not the signed-in member, from the conversations we
+  /// already stream into the Chats tab.
+  String? _conversationPeerId(String conversationId) {
+    final userId = widget.client?.auth.currentUser?.id;
+    if (userId == null) return null;
+    for (final row in _conversations) {
+      if (row['id'] == conversationId) return _peerIdFor(row, userId);
+    }
+    return null;
+  }
+
+  /// One row in the Chats tab: the other member's avatar + verified name, with
+  /// the listing title underneath. Tapping the avatar opens their profile;
+  /// tapping the row opens the conversation.
+  Widget _buildChatRow(
+    SupabaseClient client,
+    Map<String, dynamic> conversation,
+    String userId,
+  ) {
+    final peerId = _peerIdFor(conversation, userId);
+    final peer = peerId == null ? null : _chatPeers[peerId];
+    final listingId = conversation['listing_id'] as String?;
+    final listingTitle = listingId == null ? '' : (_listingTitles[listingId] ?? '');
+    final subtitle = listingTitle.isNotEmpty
+        ? listingTitle
+        : (peer == null ? 'Loading conversation…' : 'Tap to open chat');
+    return ListTile(
+      contentPadding: EdgeInsets.zero,
+      leading: GestureDetector(
+        onTap: peerId == null
+            ? null
+            : () => unawaited(_openProfileById(peerId)),
+        child: _PeerAvatar(peer: peer, radius: 22),
+      ),
+      title: _VerifiedName(
+        name: peer?.name ?? 'Campus member',
+        verified: peer?.verified ?? false,
+        style: const TextStyle(fontWeight: FontWeight.w800),
+      ),
+      subtitle: Text(
+        subtitle,
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+      ),
+      trailing: const Icon(Icons.chevron_right_rounded),
+      onTap: () => _openConversation(client, conversation['id'] as String),
+    );
+  }
+
+  /// Loads and caches a chat peer's name, avatar and verification status.
+  Future<void> _resolveChatPeer(String userId) async {
+    if (userId.isEmpty ||
+        _chatPeers.containsKey(userId) ||
+        _chatPeersLoading.contains(userId)) {
+      return;
+    }
+    _chatPeersLoading.add(userId);
+    try {
+      final row = await widget.client!
+          .from('public_profiles')
+          .select('id,name,photo_url,is_verified,is_system_account')
+          .eq('id', userId)
+          .maybeSingle();
+      if (row != null) {
+        final name = (row['name'] as String?)?.trim();
+        final path = row['photo_url'] as String?;
+        _chatPeers[userId] = _ChatPeer(
+          id: userId,
+          name: (name == null || name.isEmpty) ? 'Campus member' : name,
+          photoUrl: path == null ? null : _storage.publicUrl(path),
+          verified: row['is_verified'] as bool? ?? false,
+          isOfficial: row['is_system_account'] as bool? ?? false,
+        );
+      }
+    } catch (_) {
+      // Keep the placeholder; a later rebuild retries.
+    } finally {
+      _chatPeersLoading.remove(userId);
+    }
+    if (mounted) setState(() {});
+  }
+
+  /// Loads and caches an order chat's listing title.
+  Future<void> _resolveListingTitle(String listingId) async {
+    if (listingId.isEmpty ||
+        _listingTitles.containsKey(listingId) ||
+        _listingTitlesLoading.contains(listingId)) {
+      return;
+    }
+    _listingTitlesLoading.add(listingId);
+    try {
+      final row = await widget.client!
+          .from('listings')
+          .select('title')
+          .eq('id', listingId)
+          .maybeSingle();
+      _listingTitles[listingId] = (row?['title'] as String?) ?? '';
+    } catch (_) {
+      _listingTitles[listingId] = '';
+    } finally {
+      _listingTitlesLoading.remove(listingId);
+    }
+    if (mounted) setState(() {});
   }
 
   /// Opens the Campy official channel as an ordinary chat thread, so it reads
@@ -3827,6 +4889,11 @@ class _CampyHomeState extends State<CampyHome> {
                           overflow: TextOverflow.ellipsis,
                         ),
                       ),
+                      if (widget.client?.auth.currentUser != null && _myVerified)
+                        const Padding(
+                          padding: EdgeInsets.only(left: 4),
+                          child: _VerifiedBadge(size: 18),
+                        ),
                       if (widget.client?.auth.currentUser != null)
                         IconButton(
                           tooltip: 'Edit username',
@@ -3925,13 +4992,6 @@ class _CampyHomeState extends State<CampyHome> {
               ),
         ],
         const SizedBox(height: 12),
-        ListTile(
-          leading: const Icon(Icons.favorite_border_rounded, color: _teal),
-          title: const Text('Saved listings'),
-          subtitle: Text('${_favorites.length} saved'),
-          trailing: const Icon(Icons.chevron_right_rounded),
-          onTap: _openSavedListings,
-        ),
         if (_myShopId != null)
           ListTile(
             leading: const Icon(Icons.storefront_outlined, color: _orange),
@@ -3948,6 +5008,13 @@ class _CampyHomeState extends State<CampyHome> {
             trailing: const Icon(Icons.chevron_right_rounded),
             onTap: _openCreateStoreSheet,
           ),
+        ListTile(
+          leading: const Icon(Icons.favorite_border_rounded, color: _teal),
+          title: const Text('Saved listings'),
+          subtitle: Text('${_favorites.length} saved'),
+          trailing: const Icon(Icons.chevron_right_rounded),
+          onTap: _openSavedListings,
+        ),
         if (_isCampyAdmin)
           ListTile(
             leading: const Icon(Icons.shield_outlined, color: _navy),
@@ -4211,8 +5278,15 @@ void showCampyToast(
   BuildContext context,
   String message, {
   bool isError = false,
+  bool useNative = false,
   Duration duration = const Duration(seconds: 3),
 }) {
+  // A system-level Android toast when explicitly requested; otherwise the
+  // branded in-app toast below.
+  if (useNative && NativeToast.isSupported) {
+    NativeToast.show(message);
+    return;
+  }
   final overlay = Overlay.maybeOf(context, rootOverlay: true);
   if (overlay == null) return;
   late OverlayEntry entry;
@@ -4865,12 +5939,21 @@ class _PurchaseSheet extends StatefulWidget {
     required this.onConfirm,
     required this.onAddToCart,
     this.onSendInChat,
+    this.onDownloadSoftCopy,
+    this.onViewStore,
   });
 
   final _Listing listing;
-  final ValueChanged<int> onConfirm;
+  final Future<void> Function(int) onConfirm;
   final ValueChanged<int> onAddToCart;
   final Future<void> Function()? onSendInChat;
+
+  /// Downloads the soft-copy file. Non-null only for listings that ship a
+  /// downloadable PDF/Word book.
+  final Future<void> Function()? onDownloadSoftCopy;
+
+  /// Opens the seller's public store. Non-null only when the seller has one.
+  final VoidCallback? onViewStore;
 
   @override
   State<_PurchaseSheet> createState() => _PurchaseSheetState();
@@ -4880,11 +5963,37 @@ class _PurchaseSheetState extends State<_PurchaseSheet> {
   int _quantity = 1;
   final _photoController = PageController();
   int _photoIndex = 0;
+  bool _placing = false;
+  bool _downloading = false;
 
   @override
   void dispose() {
     _photoController.dispose();
     super.dispose();
+  }
+
+  /// Places the order request while showing a spinner, so the tap never looks
+  /// like it did nothing during the payment round-trip.
+  Future<void> _placeOrder() async {
+    if (_placing) return;
+    setState(() => _placing = true);
+    try {
+      await widget.onConfirm(_quantity);
+    } finally {
+      if (mounted) setState(() => _placing = false);
+    }
+  }
+
+  /// Downloads the soft-copy file with a spinner while the signed URL is
+  /// fetched and the file is opened.
+  Future<void> _download() async {
+    if (_downloading) return;
+    setState(() => _downloading = true);
+    try {
+      await widget.onDownloadSoftCopy?.call();
+    } finally {
+      if (mounted) setState(() => _downloading = false);
+    }
   }
 
   @override
@@ -4923,6 +6032,16 @@ class _PurchaseSheetState extends State<_PurchaseSheet> {
               icon: Icons.category_outlined,
               label: widget.listing.category,
             ),
+            if (widget.listing.bookFormat == 'soft')
+              const _InfoChip(
+                icon: Icons.menu_book_outlined,
+                label: 'Soft copy',
+              )
+            else if (widget.listing.bookFormat == 'hard')
+              const _InfoChip(
+                icon: Icons.menu_book_outlined,
+                label: 'Hard copy',
+              ),
           ],
         ),
         const SizedBox(height: 14),
@@ -4972,6 +6091,60 @@ class _PurchaseSheetState extends State<_PurchaseSheet> {
             ),
           ),
         ],
+        if (widget.onDownloadSoftCopy != null) ...[
+          const SizedBox(height: 14),
+          Container(
+            padding: const EdgeInsets.all(12),
+            decoration: BoxDecoration(
+              color: _orange.withValues(alpha: 0.08),
+              borderRadius: BorderRadius.circular(10),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Icon(
+                      Icons.menu_book_outlined,
+                      size: 18,
+                      color: _orange,
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        widget.listing.isFree
+                            ? 'This book is a soft copy — download it right away.'
+                            : 'This is a soft copy. Download it once your payment '
+                                  'is complete.',
+                        style: Theme.of(context).textTheme.bodySmall,
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 8),
+                FilledButton.icon(
+                  onPressed: _downloading ? null : _download,
+                  style: FilledButton.styleFrom(
+                    minimumSize: const Size.fromHeight(46),
+                  ),
+                  icon: _downloading
+                      ? const SizedBox(
+                          width: 18,
+                          height: 18,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                      : const Icon(Icons.download_rounded, size: 18),
+                  label: Text(
+                    widget.listing.isFree
+                        ? 'Download book'
+                        : 'Download soft copy',
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
         const SizedBox(height: 16),
         Row(
           children: [
@@ -4993,11 +6166,19 @@ class _PurchaseSheetState extends State<_PurchaseSheet> {
         ),
         const SizedBox(height: 10),
         FilledButton(
-          onPressed: () => widget.onConfirm(_quantity),
+          onPressed: _placing ? null : _placeOrder,
           style: FilledButton.styleFrom(minimumSize: const Size.fromHeight(50)),
-          child: Text(
-            widget.listing.isRent ? 'Request rental' : 'Confirm order request',
-          ),
+          child: _placing
+              ? const SizedBox(
+                  width: 20,
+                  height: 20,
+                  child: CircularProgressIndicator(strokeWidth: 2),
+                )
+              : Text(
+                  widget.listing.isRent
+                      ? 'Request rental'
+                      : 'Confirm order request',
+                ),
         ),
         const SizedBox(height: 8),
         OutlinedButton.icon(
@@ -5022,6 +6203,14 @@ class _PurchaseSheetState extends State<_PurchaseSheet> {
             onPressed: widget.onSendInChat,
             icon: const Icon(Icons.send_rounded, size: 18),
             label: const Text('Send in a Campy chat'),
+          ),
+        ],
+        if (widget.onViewStore != null) ...[
+          const SizedBox(height: 4),
+          TextButton.icon(
+            onPressed: widget.onViewStore,
+            icon: const Icon(Icons.storefront_rounded, size: 18),
+            label: const Text('View store'),
           ),
         ],
       ],
@@ -5182,6 +6371,299 @@ class _PhotoViewerState extends State<_PhotoViewer> {
   );
 }
 
+/// A single comment on a wanted post or gig.
+class _WantedComment {
+  const _WantedComment({
+    required this.id,
+    required this.body,
+    required this.authorName,
+    required this.createdAt,
+  });
+
+  final String id;
+  final String body;
+  final String? authorName;
+  final DateTime? createdAt;
+}
+
+/// Loads and shows the comment thread for a wanted post or gig, with an inline
+/// box to add a comment. Kept small and self-contained so it can be dropped
+/// into either the post sheet or its own sheet.
+class _WantedComments extends StatefulWidget {
+  const _WantedComments({
+    required this.client,
+    required this.postId,
+    this.onCountChanged,
+  });
+
+  final SupabaseClient client;
+  final String postId;
+  final ValueChanged<int>? onCountChanged;
+
+  @override
+  State<_WantedComments> createState() => _WantedCommentsState();
+}
+
+class _WantedCommentsState extends State<_WantedComments> {
+  final _controller = TextEditingController();
+  final _comments = <_WantedComment>[];
+  bool _loading = true;
+  bool _sending = false;
+  String? _error;
+
+  @override
+  void initState() {
+    super.initState();
+    unawaited(_load());
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  Future<void> _load() async {
+    if (mounted) {
+      setState(() {
+        _loading = true;
+        _error = null;
+      });
+    }
+    try {
+      final rows = await widget.client
+          .from('wanted_post_comments')
+          .select('id,author_id,body,created_at')
+          .eq('post_id', widget.postId)
+          .order('created_at', ascending: true)
+          .limit(200);
+      final authorIds = rows
+          .map((row) => row['author_id'] as String?)
+          .whereType<String>()
+          .toSet()
+          .toList();
+      final authors = <String, String>{};
+      if (authorIds.isNotEmpty) {
+        try {
+          final profiles = await widget.client
+              .from('public_profiles')
+              .select('id,name')
+              .inFilter('id', authorIds);
+          for (final profile in profiles) {
+            final id = profile['id'] as String?;
+            if (id != null) authors[id] = profile['name'] as String? ?? '';
+          }
+        } catch (_) {
+          // Names are optional.
+        }
+      }
+      if (!mounted) return;
+      setState(() {
+        _loading = false;
+        _comments
+          ..clear()
+          ..addAll(
+            rows.map(
+              (row) => _WantedComment(
+                id: row['id'] as String? ?? '',
+                body: row['body'] as String? ?? '',
+                authorName: authors[row['author_id']],
+                createdAt: DateTime.tryParse(
+                  row['created_at'] as String? ?? '',
+                ),
+              ),
+            ),
+          );
+      });
+      widget.onCountChanged?.call(_comments.length);
+    } catch (_) {
+      if (mounted) {
+        setState(() {
+          _loading = false;
+          _error = 'Could not load comments.';
+        });
+      }
+    }
+  }
+
+  Future<void> _send() async {
+    final body = _controller.text.trim();
+    if (body.isEmpty || _sending) return;
+    if (widget.client.auth.currentUser == null) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Sign in to comment.')),
+        );
+      }
+      return;
+    }
+    setState(() => _sending = true);
+    try {
+      await widget.client.rpc(
+        'add_wanted_comment',
+        params: {'p_post_id': widget.postId, 'p_body': body},
+      );
+      _controller.clear();
+      await _load();
+    } on PostgrestException catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(SnackBar(content: Text(error.message)));
+      }
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Could not post your comment.')),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _sending = false);
+    }
+  }
+
+  String _timeAgo(DateTime time) {
+    final diff = DateTime.now().difference(time.toLocal());
+    if (diff.inMinutes < 1) return 'Just now';
+    if (diff.inMinutes < 60) return '${diff.inMinutes}m';
+    if (diff.inHours < 24) return '${diff.inHours}h';
+    if (diff.inDays < 7) return '${diff.inDays}d';
+    return '${(diff.inDays / 7).floor()}w';
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        if (_loading)
+          const Padding(
+            padding: EdgeInsets.symmetric(vertical: 16),
+            child: Center(child: CircularProgressIndicator()),
+          )
+        else if (_error != null)
+          Padding(
+            padding: const EdgeInsets.symmetric(vertical: 8),
+            child: Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    _error!,
+                    style: theme.textTheme.bodySmall?.copyWith(
+                      color: theme.colorScheme.error,
+                    ),
+                  ),
+                ),
+                TextButton(onPressed: _load, child: const Text('Retry')),
+              ],
+            ),
+          )
+        else if (_comments.isEmpty)
+          Padding(
+            padding: const EdgeInsets.symmetric(vertical: 8),
+            child: Text(
+              'No comments yet. Start the conversation.',
+              style: theme.textTheme.bodySmall?.copyWith(
+                color: theme.colorScheme.onSurfaceVariant,
+              ),
+            ),
+          )
+        else
+          for (final comment in _comments)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 12),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  CircleAvatar(
+                    radius: 16,
+                    backgroundColor: _orange.withValues(alpha: 0.15),
+                    child: Text(
+                      (comment.authorName?.trim().isNotEmpty ?? false)
+                          ? comment.authorName!.trim()[0].toUpperCase()
+                          : '?',
+                      style: const TextStyle(
+                        color: _orange,
+                        fontWeight: FontWeight.w900,
+                        fontSize: 12,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          children: [
+                            Flexible(
+                              child: Text(
+                                (comment.authorName?.trim().isNotEmpty ??
+                                        false)
+                                    ? comment.authorName!.trim()
+                                    : 'A student',
+                                overflow: TextOverflow.ellipsis,
+                                style: theme.textTheme.bodyMedium?.copyWith(
+                                  fontWeight: FontWeight.w800,
+                                ),
+                              ),
+                            ),
+                            if (comment.createdAt != null) ...[
+                              const SizedBox(width: 6),
+                              Text(
+                                _timeAgo(comment.createdAt!),
+                                style: theme.textTheme.bodySmall?.copyWith(
+                                  color: theme.colorScheme.onSurfaceVariant,
+                                ),
+                              ),
+                            ],
+                          ],
+                        ),
+                        const SizedBox(height: 2),
+                        Text(comment.body, style: theme.textTheme.bodyMedium),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+            ),
+        const SizedBox(height: 4),
+        Row(
+          crossAxisAlignment: CrossAxisAlignment.end,
+          children: [
+            Expanded(
+              child: TextField(
+                controller: _controller,
+                minLines: 1,
+                maxLines: 4,
+                textInputAction: TextInputAction.send,
+                onSubmitted: (_) => _send(),
+                decoration: const InputDecoration(
+                  hintText: 'Add a comment',
+                  isDense: true,
+                ),
+              ),
+            ),
+            const SizedBox(width: 8),
+            IconButton.filled(
+              tooltip: 'Post comment',
+              onPressed: _sending ? null : _send,
+              icon: _sending
+                  ? const SizedBox(
+                      width: 18,
+                      height: 18,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    )
+                  : const Icon(Icons.send_rounded),
+            ),
+          ],
+        ),
+      ],
+    );
+  }
+}
+
 /// Round avatar for a wanted-request author, tap-through to their profile.
 class _WantedAvatar extends StatelessWidget {
   const _WantedAvatar({required this.post, this.radius = 20, this.onTap});
@@ -5286,6 +6768,11 @@ class _ListingDraft {
     this.placeNote,
     this.tutorCourse,
     this.isRent = false,
+    this.paymentTiming = 'on_delivery',
+    this.itemFormat,
+    this.digitalFileBytes,
+    this.digitalFileName,
+    this.postType = 'wanted',
   });
 
   final String title;
@@ -5303,6 +6790,20 @@ class _ListingDraft {
   final String? placeNote;
   final String? tutorCourse;
   final bool isRent;
+
+  /// 'on_purchase' (pay at checkout) or 'on_delivery' (pay when it arrives).
+  final String paymentTiming;
+
+  /// For book listings: 'hard' or 'soft' (soft copy ships a downloadable file).
+  final String? itemFormat;
+
+  /// Bytes of the PDF/Word file attached to a soft-copy book.
+  final Uint8List? digitalFileBytes;
+  final String? digitalFileName;
+
+  /// For wanted posts: 'wanted' (looking for something) or 'gig' (offering a
+  /// service).
+  final String postType;
 }
 
 class _DraftForm extends StatefulWidget {
@@ -5320,6 +6821,8 @@ class _DraftForm extends StatefulWidget {
     this.universityCenter,
     this.popOnSubmit = true,
     this.onEventTap,
+    this.showPostType = false,
+    this.initialPostType = 'wanted',
   });
 
   final String title;
@@ -5327,7 +6830,7 @@ class _DraftForm extends StatefulWidget {
   final String submitLabel;
   final bool showPickupLocation;
   final bool showPlaceLocation;
-  final ValueChanged<_ListingDraft> onSubmit;
+  final Future<void> Function(_ListingDraft) onSubmit;
   final PlacesService? service;
   final String? universityId;
   final String universityName;
@@ -5339,6 +6842,12 @@ class _DraftForm extends StatefulWidget {
 
   /// Opens the event form when the member taps the "Event" segment.
   final VoidCallback? onEventTap;
+
+  /// Wanted posts only: shows a Want/Gig selector at the top of the form.
+  final bool showPostType;
+
+  /// Wanted posts only: which side of the selector starts selected.
+  final String initialPostType;
 
   @override
   State<_DraftForm> createState() => _DraftFormState();
@@ -5355,10 +6864,26 @@ class _DraftFormState extends State<_DraftForm> {
   String _category = 'Books';
   String _priceType = 'Price';
   String _condition = 'good';
+
+  /// Wanted posts only: 'wanted' (looking for something) or 'gig'.
+  late String _postType = widget.initialPostType;
   String? _placeId;
   String? _placeName;
   String _position = 'at';
   final List<Uint8List> _photos = [];
+
+  /// A negotiable price is the old "Flexible" option, now a toggle.
+  bool _negotiable = false;
+
+  /// Pay at checkout (default) or pay on delivery.
+  bool _payOnDelivery = false;
+
+  /// Books only: 'hard' or 'soft'. A soft copy carries a downloadable file.
+  String _bookFormat = 'hard';
+  Uint8List? _digitalFileBytes;
+  String? _digitalFileName;
+
+  bool get _isBook => _category == 'Books';
 
   bool get _usesSavedPlaces =>
       widget.showPlaceLocation &&
@@ -5557,6 +7082,154 @@ class _DraftFormState extends State<_DraftForm> {
     }
   }
 
+  /// Picks the PDF/Word file that ships with a soft-copy book listing.
+  Future<void> _pickDigitalFile() async {
+    try {
+      final result = await FilePicker.platform.pickFiles(
+        type: FileType.custom,
+        allowedExtensions: const ['pdf', 'doc', 'docx'],
+        withData: true,
+      );
+      final files = result?.files ?? const <PlatformFile>[];
+      if (files.isEmpty) return;
+      final file = files.first;
+      final bytes = file.bytes;
+      if (bytes == null) return;
+      if (bytes.length > 20 * 1024 * 1024) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(content: Text('That file is over 20 MB.')),
+          );
+        }
+        return;
+      }
+      if (!mounted) return;
+      setState(() {
+        _digitalFileBytes = bytes;
+        _digitalFileName = file.name;
+      });
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Could not read that file. Please try again.'),
+          ),
+        );
+      }
+    }
+  }
+
+  /// Validates the form, then publishes the listing (or wanted post).
+  Future<void> _submit() async {
+    final parsedPrice = int.tryParse(
+      _priceController.text.replaceAll(',', '').trim(),
+    );
+    final quantity = int.tryParse(_quantityController.text) ?? 0;
+    if (_priceType != 'Free' && (parsedPrice == null || parsedPrice < 0)) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Enter a valid UGX price.')),
+      );
+      return;
+    }
+    if (widget.showPickupLocation && _category != 'Tutoring' && quantity < 1) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Enter at least one unit.')),
+      );
+      return;
+    }
+    final note = _noteController.text.trim();
+    final tutorCourse = _tutorCourseController.text.trim();
+    if (_category == 'Tutoring' && tutorCourse.length < 2) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Add the course unit you tutor.')),
+      );
+      return;
+    }
+    if (widget.showPickupLocation &&
+        _isBook &&
+        _bookFormat == 'soft' &&
+        _digitalFileBytes == null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Attach the PDF or Word file for this soft copy.'),
+        ),
+      );
+      return;
+    }
+    final draft = _ListingDraft(
+      title: _titleController.text.trim(),
+      description: _descriptionController.text.trim(),
+      category: _category,
+      priceUgx: _priceType == 'Free' ? 0 : parsedPrice ?? 0,
+      isFree: _priceType == 'Free',
+      isNegotiable: _negotiable,
+      isRent: _priceType == 'Rent',
+      paymentTiming: _payOnDelivery ? 'on_delivery' : 'on_purchase',
+      itemFormat: widget.showPickupLocation && _isBook ? _bookFormat : null,
+      digitalFileBytes:
+          widget.showPickupLocation && _isBook && _bookFormat == 'soft'
+          ? _digitalFileBytes
+          : null,
+      digitalFileName:
+          widget.showPickupLocation && _isBook && _bookFormat == 'soft'
+          ? _digitalFileName
+          : null,
+      quantity: widget.showPickupLocation && _category != 'Tutoring'
+          ? quantity
+          : 1,
+      condition: _condition,
+      pickupLocation: _placeName ?? _pickupController.text.trim(),
+      photos: List.of(_photos),
+      placeId: _placeId,
+      placePosition: _position,
+      placeNote: note.isEmpty ? null : note,
+      tutorCourse: _category == 'Tutoring' ? tutorCourse : null,
+      postType: widget.showPostType ? _postType : 'wanted',
+    );
+    if (widget.popOnSubmit) Navigator.pop(context);
+    await widget.onSubmit(draft);
+  }
+
+  /// The soft-copy file attachment: shows the chosen file and a pick button.
+  Widget _digitalFilePicker() {
+    final theme = Theme.of(context);
+    final name = _digitalFileName;
+    return Container(
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(color: theme.dividerColor),
+      ),
+      child: Row(
+        children: [
+          const Icon(Icons.attach_file_rounded),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Text(
+              name ?? 'Attach the PDF or Word file buyers download',
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+              style: theme.textTheme.bodySmall,
+            ),
+          ),
+          if (name != null)
+            IconButton(
+              tooltip: 'Remove file',
+              onPressed: () => setState(() {
+                _digitalFileBytes = null;
+                _digitalFileName = null;
+              }),
+              icon: const Icon(Icons.close_rounded),
+            ),
+          TextButton(
+            onPressed: _pickDigitalFile,
+            child: Text(name == null ? 'Choose' : 'Replace'),
+          ),
+        ],
+      ),
+    );
+  }
+
   Widget _buildPhotoSection() {
     final theme = Theme.of(context);
     return Column(
@@ -5679,6 +7352,26 @@ class _DraftFormState extends State<_DraftForm> {
               ).textTheme.headlineSmall?.copyWith(fontWeight: FontWeight.w900),
             ),
             const SizedBox(height: 14),
+            if (widget.showPostType) ...[
+              SegmentedButton<String>(
+                segments: const [
+                  ButtonSegment(
+                    value: 'wanted',
+                    label: Text('Wanted'),
+                    icon: Icon(Icons.search_rounded),
+                  ),
+                  ButtonSegment(
+                    value: 'gig',
+                    label: Text('Gig'),
+                    icon: Icon(Icons.work_outline_rounded),
+                  ),
+                ],
+                selected: {_postType},
+                onSelectionChanged: (value) =>
+                    setState(() => _postType = value.first),
+              ),
+              const SizedBox(height: 12),
+            ],
             _buildPhotoSection(),
             const SizedBox(height: 12),
             TextField(
@@ -5738,7 +7431,6 @@ class _DraftFormState extends State<_DraftForm> {
             SegmentedButton<String>(
               segments: [
                 const ButtonSegment(value: 'Price', label: Text('Price')),
-                const ButtonSegment(value: 'Flexible', label: Text('Flexible')),
                 const ButtonSegment(value: 'Free', label: Text('Free')),
                 if (widget.showPickupLocation) ...[
                   const ButtonSegment(value: 'Rent', label: Text('Rent')),
@@ -5774,7 +7466,66 @@ class _DraftFormState extends State<_DraftForm> {
                   prefixText: 'UGX ',
                 ),
               ),
+              // "Negotiable" is the old "Flexible" option, now a switch that
+              // sits right under the price it applies to.
+              SwitchListTile(
+                contentPadding: EdgeInsets.zero,
+                value: _negotiable,
+                onChanged: (value) => setState(() => _negotiable = value),
+                title: const Text('Negotiable'),
+                subtitle: const Text('Buyers can make you an offer'),
+              ),
             ],
+            if (widget.showPickupLocation && _priceType != 'Free') ...[
+              const SizedBox(height: 4),
+              SwitchListTile(
+                contentPadding: EdgeInsets.zero,
+                value: _payOnDelivery,
+                onChanged: (value) => setState(() => _payOnDelivery = value),
+                title: const Text('Allow pay on delivery'),
+                subtitle: const Text(
+                  'Buyer pays when you hand over the item instead of at checkout',
+                ),
+              ),
+            ],
+            if (widget.showPickupLocation && _isBook) ...[
+              const SizedBox(height: 12),
+              Text(
+                'Book format',
+                style: Theme.of(context).textTheme.labelLarge?.copyWith(
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+              const SizedBox(height: 6),
+              SegmentedButton<String>(
+                segments: const [
+                  ButtonSegment(
+                    value: 'hard',
+                    label: Text('Hard copy'),
+                    icon: Icon(Icons.menu_book_outlined),
+                  ),
+                  ButtonSegment(
+                    value: 'soft',
+                    label: Text('Soft copy'),
+                    icon: Icon(Icons.picture_as_pdf_outlined),
+                  ),
+                ],
+                selected: {_bookFormat},
+                onSelectionChanged: (value) =>
+                    setState(() => _bookFormat = value.first),
+              ),
+              const SizedBox(height: 8),
+              if (_bookFormat == 'soft')
+                _digitalFilePicker()
+              else
+                Text(
+                  'Buyers collect the printed book from your pickup point.',
+                  style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                    color: Theme.of(context).colorScheme.onSurfaceVariant,
+                  ),
+                ),
+            ],
+
             // Tutors offer a service rather than stock, so the condition and
             // unit-count fields are hidden for the Tutoring category.
             if (widget.showPickupLocation && _category != 'Tutoring') ...[
@@ -5798,70 +7549,9 @@ class _DraftFormState extends State<_DraftForm> {
               ),
             ],
             const SizedBox(height: 18),
-            FilledButton(
-              onPressed: _titleController.text.trim().isEmpty
-                  ? null
-                  : () {
-                      final parsedPrice = int.tryParse(
-                        _priceController.text.replaceAll(',', '').trim(),
-                      );
-                      final quantity = int.tryParse(_quantityController.text) ?? 0;
-                      if (_priceType != 'Free' &&
-                          (parsedPrice == null || parsedPrice < 0)) {
-                        ScaffoldMessenger.of(context).showSnackBar(
-                          const SnackBar(content: Text('Enter a valid UGX price.')),
-                        );
-                        return;
-                      }
-                      if (widget.showPickupLocation &&
-                          _category != 'Tutoring' &&
-                          quantity < 1) {
-                        ScaffoldMessenger.of(context).showSnackBar(
-                          const SnackBar(content: Text('Enter at least one unit.')),
-                        );
-                        return;
-                      }
-                      final note = _noteController.text.trim();
-                      final tutorCourse = _tutorCourseController.text.trim();
-                      if (_category == 'Tutoring' && tutorCourse.length < 2) {
-                        ScaffoldMessenger.of(context).showSnackBar(
-                          const SnackBar(
-                            content: Text('Add the course unit you tutor.'),
-                          ),
-                        );
-                        return;
-                      }
-                      if (widget.popOnSubmit) Navigator.pop(context);
-                      widget.onSubmit(
-                        _ListingDraft(
-                          title: _titleController.text.trim(),
-                          description: _descriptionController.text.trim(),
-                          category: _category,
-                          priceUgx: _priceType == 'Free' ? 0 : parsedPrice ?? 0,
-                          isFree: _priceType == 'Free',
-                          isNegotiable: _priceType == 'Flexible',
-                          isRent: _priceType == 'Rent',
-                          quantity:
-                              widget.showPickupLocation &&
-                                  _category != 'Tutoring'
-                              ? quantity
-                              : 1,
-                          condition: _condition,
-                          pickupLocation:
-                              _placeName ?? _pickupController.text.trim(),
-                          photos: List.of(_photos),
-                          placeId: _placeId,
-                          placePosition: _position,
-                          placeNote: note.isEmpty ? null : note,
-                          tutorCourse:
-                              _category == 'Tutoring' ? tutorCourse : null,
-                        ),
-                      );
-                    },
-              style: FilledButton.styleFrom(
-                minimumSize: const Size.fromHeight(50),
-              ),
-              child: Text(widget.submitLabel),
+            CampyLoadingButton(
+              label: widget.submitLabel,
+              onPressed: _titleController.text.trim().isEmpty ? null : _submit,
             ),
           ],
         ),
@@ -6265,22 +7955,68 @@ class _NotificationInboxState extends State<_NotificationInbox> {
   );
 }
 
-class _ConversationSheet extends StatefulWidget {
-  const _ConversationSheet({
+/// The other side of a conversation: whoever the signed-in member is not.
+class _ChatPeer {
+  const _ChatPeer({
+    required this.id,
+    required this.name,
+    required this.photoUrl,
+    required this.verified,
+    required this.isOfficial,
+  });
+
+  final String id;
+  final String name;
+  final String? photoUrl;
+  final bool verified;
+  final bool isOfficial;
+}
+
+/// Parses a stored timestamp into local time, defaulting to now when missing.
+DateTime _chatTime(Object? value) {
+  final text = value?.toString();
+  if (text == null || text.isEmpty) return DateTime.now();
+  return DateTime.tryParse(text)?.toLocal() ?? DateTime.now();
+}
+
+/// Full-screen conversation page.
+///
+/// Opens from the chats list with a real back button and shows the other
+/// member's name, avatar and verification badge in the header (tap it to open
+/// their profile). Messages read like a normal phone chat: bubbles with tails
+/// on the sender's side, grouped by speaker, newest always pinned at the bottom.
+class _ChatPage extends StatefulWidget {
+  const _ChatPage({
     required this.client,
     required this.conversationId,
+    this.initialPeerName,
+    this.onOpenProfile,
   });
 
   final SupabaseClient client;
   final String conversationId;
 
+  /// Shown immediately while the full peer profile loads.
+  final String? initialPeerName;
+
+  /// Opens the other member's public profile when the header is tapped.
+  final void Function(String userId)? onOpenProfile;
+
   @override
-  State<_ConversationSheet> createState() => _ConversationSheetState();
+  State<_ChatPage> createState() => _ChatPageState();
 }
 
-class _ConversationSheetState extends State<_ConversationSheet> {
+class _ChatPageState extends State<_ChatPage> {
   final _messageController = TextEditingController();
+  final _scrollController = ScrollController();
   late final Stream<List<Map<String, dynamic>>> _messageStream;
+
+  _ChatPeer? _peer;
+  String? _listingTitle;
+  bool _sending = false;
+  int _lastCount = 0;
+
+  String get _myId => widget.client.auth.currentUser?.id ?? '';
 
   @override
   void initState() {
@@ -6288,119 +8024,439 @@ class _ConversationSheetState extends State<_ConversationSheet> {
     _messageStream = widget.client
         .from('messages')
         .stream(primaryKey: ['id'])
-        .eq('conversation_id', widget.conversationId)
-        .order('created_at');
+        .eq('conversation_id', widget.conversationId);
+    unawaited(_loadHeader());
   }
 
   @override
   void dispose() {
     _messageController.dispose();
+    _scrollController.dispose();
     super.dispose();
   }
 
+  Future<void> _loadHeader() async {
+    try {
+      final conversation = await widget.client
+          .from('conversations')
+          .select('participant_a,participant_b,listing_id')
+          .eq('id', widget.conversationId)
+          .maybeSingle();
+      if (conversation == null) return;
+      final a = conversation['participant_a'] as String?;
+      final b = conversation['participant_b'] as String?;
+      final otherId = (a == _myId) ? b : a;
+      if (otherId != null) {
+        final profile = await widget.client
+            .from('public_profiles')
+            .select('id,name,photo_url,is_verified,is_system_account')
+            .eq('id', otherId)
+            .maybeSingle();
+        if (mounted) setState(() => _peer = _peerFromRow(otherId, profile));
+      }
+      final listingId = conversation['listing_id'] as String?;
+      if (listingId != null) {
+        final listing = await widget.client
+            .from('listings')
+            .select('title')
+            .eq('id', listingId)
+            .maybeSingle();
+        if (mounted) {
+          setState(() => _listingTitle = listing?['title'] as String?);
+        }
+      }
+    } catch (_) {
+      // The header falls back to a plain label when the lookup fails.
+    }
+  }
+
+  _ChatPeer _peerFromRow(String id, Map<String, dynamic>? row) {
+    final name = (row?['name'] as String?)?.trim();
+    final path = row?['photo_url'] as String?;
+    return _ChatPeer(
+      id: id,
+      name: (name == null || name.isEmpty) ? 'Campus member' : name,
+      photoUrl: path == null
+          ? null
+          : widget.client.storage
+                .from(StorageService.bucket)
+                .getPublicUrl(path),
+      verified: row?['is_verified'] as bool? ?? false,
+      isOfficial: row?['is_system_account'] as bool? ?? false,
+    );
+  }
+
+  String? _imageUrl(Object? path) => path == null
+      ? null
+      : widget.client.storage
+            .from(StorageService.bucket)
+            .getPublicUrl(path.toString());
+
   Future<void> _send() async {
-    final userId = widget.client.auth.currentUser?.id;
     final body = _messageController.text.trim();
-    if (userId == null || body.isEmpty) return;
+    if (_myId.isEmpty || body.isEmpty || _sending) return;
+    setState(() => _sending = true);
     try {
       await widget.client.from('messages').insert({
         'conversation_id': widget.conversationId,
-        'sender_id': userId,
+        'sender_id': _myId,
         'body': body,
       });
       _messageController.clear();
+      _scrollToBottom();
     } on PostgrestException catch (error) {
+      if (mounted) showCampyToast(context, error.message, isError: true);
+    } catch (_) {
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text(error.message)),
-        );
+        showCampyToast(context, 'Could not send. Check your connection.');
       }
+    } finally {
+      if (mounted) setState(() => _sending = false);
     }
+  }
+
+  void _scrollToBottom({bool animate = true}) {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || !_scrollController.hasClients) return;
+      final target = _scrollController.position.maxScrollExtent;
+      if (animate) {
+        _scrollController.animateTo(
+          target,
+          duration: const Duration(milliseconds: 220),
+          curve: Curves.easeOut,
+        );
+      } else {
+        _scrollController.jumpTo(target);
+      }
+    });
+  }
+
+  void _openPeer() {
+    final peer = _peer;
+    if (peer == null) return;
+    widget.onOpenProfile?.call(peer.id);
   }
 
   @override
   Widget build(BuildContext context) {
-    final userId = widget.client.auth.currentUser?.id;
-    return FractionallySizedBox(
-      heightFactor: 0.86,
-      child: Padding(
-        padding: EdgeInsets.fromLTRB(
-          16,
-          16,
-          16,
-          16 + MediaQuery.viewInsetsOf(context).bottom,
-        ),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(
-              'Order chat',
-              style: Theme.of(context).textTheme.titleLarge?.copyWith(
-                fontWeight: FontWeight.w900,
-              ),
-            ),
-            const SizedBox(height: 12),
-            Expanded(
-              child: StreamBuilder<List<Map<String, dynamic>>>(
-                stream: _messageStream,
-                builder: (context, snapshot) {
-                  if (snapshot.hasError) {
-                    return const Center(child: Text('Messages are unavailable.'));
-                  }
-                  final messages = snapshot.data ?? const [];
-                  if (messages.isEmpty) {
-                    return const Center(child: Text('Start the conversation.'));
-                  }
-                  return ListView.builder(
-                    reverse: true,
-                    itemCount: messages.length,
-                    itemBuilder: (context, index) {
-                      final message = messages[messages.length - index - 1];
-                      final own = message['sender_id'] == userId;
-                      return Align(
-                        alignment: own ? Alignment.centerRight : Alignment.centerLeft,
-                        child: Container(
-                          constraints: const BoxConstraints(maxWidth: 280),
-                          margin: const EdgeInsets.symmetric(vertical: 4),
-                          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
-                          decoration: BoxDecoration(
-                            color: own
-                                ? _orange.withValues(alpha: 0.14)
-                                : Theme.of(context).colorScheme.surface,
-                            borderRadius: BorderRadius.circular(8),
-                          ),
-                          child: Text(message['body'] as String? ?? 'Photo message'),
-                        ),
-                      );
-                    },
-                  );
-                },
-              ),
-            ),
-            const SizedBox(height: 10),
-            Row(
+    final theme = Theme.of(context);
+    final peerName = _peer?.name ?? widget.initialPeerName ?? 'Chat';
+    final subtitle = _listingTitle != null && _listingTitle!.trim().isNotEmpty
+        ? 'About: ${_listingTitle!.trim()}'
+        : 'Tap for profile';
+
+    return Scaffold(
+      appBar: AppBar(
+        titleSpacing: 0,
+        title: InkWell(
+          onTap: _openPeer,
+          borderRadius: BorderRadius.circular(10),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(vertical: 4, horizontal: 4),
+            child: Row(
               children: [
-                Expanded(
-                  child: TextField(
-                    controller: _messageController,
-                    textInputAction: TextInputAction.send,
-                    onSubmitted: (_) => _send(),
-                    decoration: const InputDecoration(hintText: 'Write a message'),
-                  ),
+                _PeerAvatar(
+                  peer: _peer,
+                  fallbackName: widget.initialPeerName,
+                  radius: 18,
                 ),
-                const SizedBox(width: 8),
-                IconButton.filled(
-                  tooltip: 'Send message',
-                  onPressed: _send,
-                  icon: const Icon(Icons.send_rounded),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      _VerifiedName(
+                        name: peerName,
+                        verified: _peer?.verified ?? false,
+                        style: theme.textTheme.titleMedium?.copyWith(
+                          fontWeight: FontWeight.w900,
+                        ),
+                      ),
+                      Text(
+                        subtitle,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: theme.textTheme.bodySmall?.copyWith(
+                          color: theme.colorScheme.onSurfaceVariant,
+                        ),
+                      ),
+                    ],
+                  ),
                 ),
               ],
             ),
-          ],
+          ),
+        ),
+      ),
+      body: Column(
+        children: [
+          Expanded(
+            child: StreamBuilder<List<Map<String, dynamic>>>(
+              stream: _messageStream,
+              builder: (context, snapshot) {
+                if (snapshot.hasError) {
+                  return const Center(
+                    child: Text('Messages are unavailable.'),
+                  );
+                }
+                final messages = [...(snapshot.data ?? const [])]
+                  ..sort(
+                    (a, b) => _chatTime(
+                      a['created_at'],
+                    ).compareTo(_chatTime(b['created_at'])),
+                  );
+                if (messages.isEmpty) {
+                  return const Center(child: Text('Start the conversation.'));
+                }
+                if (messages.length != _lastCount) {
+                  _lastCount = messages.length;
+                  _scrollToBottom(animate: false);
+                }
+                return ListView.builder(
+                  controller: _scrollController,
+                  padding: const EdgeInsets.fromLTRB(12, 12, 12, 12),
+                  itemCount: messages.length,
+                  itemBuilder: (context, index) {
+                    final message = messages[index];
+                    final own = message['sender_id'] == _myId;
+                    final prev = index == 0 ? null : messages[index - 1];
+                    final next = index == messages.length - 1
+                        ? null
+                        : messages[index + 1];
+                    final startsGroup =
+                        prev == null ||
+                        prev['sender_id'] != message['sender_id'];
+                    final endsGroup =
+                        next == null ||
+                        next['sender_id'] != message['sender_id'];
+                    return _ChatBubble(
+                      own: own,
+                      text: message['body']?.toString() ?? '',
+                      imageUrl: _imageUrl(message['image_path']),
+                      showTail: startsGroup,
+                      endsGroup: endsGroup,
+                    );
+                  },
+                );
+              },
+            ),
+          ),
+          _composer(theme),
+        ],
+      ),
+    );
+  }
+
+  Widget _composer(ThemeData theme) => SafeArea(
+    top: false,
+    child: Padding(
+      padding: const EdgeInsets.fromLTRB(12, 8, 12, 10),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.end,
+        children: [
+          Expanded(
+            child: TextField(
+              controller: _messageController,
+              textInputAction: TextInputAction.send,
+              minLines: 1,
+              maxLines: 5,
+              onSubmitted: (_) => _send(),
+              decoration: InputDecoration(
+                hintText: 'Write a message',
+                isDense: true,
+                contentPadding: const EdgeInsets.symmetric(
+                  horizontal: 16,
+                  vertical: 12,
+                ),
+                fillColor: theme.colorScheme.surfaceContainerHighest,
+                border: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(24),
+                  borderSide: BorderSide.none,
+                ),
+                enabledBorder: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(24),
+                  borderSide: BorderSide.none,
+                ),
+              ),
+            ),
+          ),
+          const SizedBox(width: 8),
+          IconButton.filled(
+            tooltip: 'Send message',
+            onPressed: _sending ? null : _send,
+            icon: _sending
+                ? const SizedBox(
+                    width: 18,
+                    height: 18,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  )
+                : const Icon(Icons.send_rounded),
+          ),
+        ],
+      ),
+    ),
+  );
+}
+
+/// Round avatar for a chat peer: their photo, the Campy badge for the official
+/// account, or a monogram fallback.
+class _PeerAvatar extends StatelessWidget {
+  const _PeerAvatar({required this.peer, this.radius = 18, this.fallbackName});
+
+  final _ChatPeer? peer;
+  final double radius;
+  final String? fallbackName;
+
+  @override
+  Widget build(BuildContext context) {
+    if (peer?.isOfficial == true) return _OfficialAvatar(radius: radius);
+    final url = peer?.photoUrl;
+    if (url != null && url.isNotEmpty) {
+      return CircleAvatar(
+        radius: radius,
+        backgroundColor: const Color(0xFFFFECDD),
+        backgroundImage: campyImageProvider(url),
+      );
+    }
+    final name = (peer?.name ?? fallbackName ?? 'C').trim();
+    return CircleAvatar(
+      radius: radius,
+      backgroundColor: const Color(0xFFFFECDD),
+      child: Text(
+        name.isEmpty ? 'C' : name[0].toUpperCase(),
+        style: TextStyle(
+          color: _navy,
+          fontWeight: FontWeight.w900,
+          fontSize: radius * 0.9,
         ),
       ),
     );
   }
+}
+
+/// A single chat bubble. [showTail] is true only for the first message in a run
+/// from the same sender, so consecutive messages share one tail.
+class _ChatBubble extends StatelessWidget {
+  const _ChatBubble({
+    required this.own,
+    required this.text,
+    required this.showTail,
+    required this.endsGroup,
+    this.imageUrl,
+  });
+
+  final bool own;
+  final String text;
+  final bool showTail;
+  final bool endsGroup;
+  final String? imageUrl;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final bg = own
+        ? _orange.withValues(alpha: 0.16)
+        : theme.colorScheme.surfaceContainerHighest;
+    final maxWidth = MediaQuery.sizeOf(context).width * 0.74;
+    final hasText = text.trim().isNotEmpty;
+
+    return Align(
+      alignment: own ? Alignment.centerRight : Alignment.centerLeft,
+      child: Padding(
+        padding: EdgeInsets.only(
+          top: showTail ? 8 : 2,
+          bottom: endsGroup ? 2 : 0,
+          left: own ? 48 : 0,
+          right: own ? 0 : 48,
+        ),
+        child: ConstrainedBox(
+          constraints: BoxConstraints(maxWidth: maxWidth),
+          child: CustomPaint(
+            painter: _BubblePainter(color: bg, own: own, showTail: showTail),
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(13, 9, 13, 9),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  if (imageUrl != null) ...[
+                    ClipRRect(
+                      borderRadius: BorderRadius.circular(10),
+                      child: CampyImage(
+                        imageUrl!,
+                        width: 190,
+                        fit: BoxFit.cover,
+                        errorWidget: const SizedBox(
+                          width: 190,
+                          height: 120,
+                          child: Icon(Icons.broken_image_outlined),
+                        ),
+                      ),
+                    ),
+                    if (hasText) const SizedBox(height: 6),
+                  ],
+                  if (hasText)
+                    Text(text, style: theme.textTheme.bodyLarge),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Paints a rounded bubble with a small tail on the sender's top corner.
+class _BubblePainter extends CustomPainter {
+  const _BubblePainter({
+    required this.color,
+    required this.own,
+    required this.showTail,
+  });
+
+  final Color color;
+  final bool own;
+  final bool showTail;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final paint = Paint()
+      ..color = color
+      ..isAntiAlias = true;
+    const r = 16.0;
+    const tail = 4.0;
+    final radius = Radius.circular(r);
+    final corner = Radius.circular(tail);
+    final rrect = RRect.fromRectAndCorners(
+      Offset.zero & size,
+      topLeft: (!own && showTail) ? corner : radius,
+      topRight: (own && showTail) ? corner : radius,
+      bottomLeft: radius,
+      bottomRight: radius,
+    );
+    final path = Path()..addRRect(rrect);
+    if (showTail) {
+      final tip = Path();
+      if (own) {
+        tip.moveTo(size.width - r, 0);
+        tip.lineTo(size.width + 7, 0);
+        tip.quadraticBezierTo(size.width + 1, 5, size.width - r + 4, 7);
+      } else {
+        tip.moveTo(r, 0);
+        tip.lineTo(-7, 0);
+        tip.quadraticBezierTo(-1, 5, r - 4, 7);
+      }
+      tip.close();
+      path.addPath(tip, Offset.zero);
+    }
+    canvas.drawPath(path, paint);
+  }
+
+  @override
+  bool shouldRepaint(_BubblePainter old) =>
+      old.color != color || old.own != own || old.showTail != showTail;
 }
 
 class _EmailAuthSheet extends StatefulWidget {
@@ -6544,19 +8600,16 @@ class _EmailAuthSheetState extends State<_EmailAuthSheet> {
 
 /// The Campy verification badge, sized to sit beside a name.
 class _VerifiedBadge extends StatelessWidget {
-  const _VerifiedBadge({this.size = 16});
+  const _VerifiedBadge({this.size = 18});
 
   final double size;
 
+  // The badge is the same outline glyph shown against "Status" on the business
+  // page — a clean one-colour silhouette rather than a bitmap — so it reads
+  // identically everywhere it trails a name.
   @override
-  Widget build(BuildContext context) => Image.asset(
-    'images/verification-badge.png',
-    width: size,
-    height: size,
-    filterQuality: FilterQuality.high,
-    errorBuilder: (_, _, _) =>
-        Icon(Icons.verified_rounded, size: size, color: _teal),
-  );
+  Widget build(BuildContext context) =>
+      Icon(Icons.verified_outlined, size: size, color: _teal);
 }
 
 /// A member's name with the Campy verified badge trailing it on one line.
@@ -7050,9 +9103,12 @@ class _OfficialChannelSheetState extends State<_OfficialChannelSheet> {
 
 /// Lets a member pick one of their chats to drop a share link into.
 class _ChatPickerSheet extends StatelessWidget {
-  const _ChatPickerSheet({required this.conversations});
+  const _ChatPickerSheet({required this.conversations, required this.peerNames});
 
   final List<Map<String, dynamic>> conversations;
+
+  /// Peer display name keyed by conversation id.
+  final Map<String, String> peerNames;
 
   @override
   Widget build(BuildContext context) {
@@ -7076,6 +9132,7 @@ class _ChatPickerSheet extends StatelessWidget {
                 itemCount: conversations.length,
                 itemBuilder: (context, index) {
                   final conversation = conversations[index];
+                  final id = conversation['id'] as String;
                   return ListTile(
                     leading: const CircleAvatar(
                       backgroundColor: Color(0xFFFFECDD),
@@ -7084,9 +9141,12 @@ class _ChatPickerSheet extends StatelessWidget {
                         color: _navy,
                       ),
                     ),
-                    title: const Text('Campus order chat'),
-                    onTap: () =>
-                        Navigator.pop(context, conversation['id'] as String),
+                    title: Text(
+                      peerNames[id] ?? 'Campus member',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                    onTap: () => Navigator.pop(context, id),
                   );
                 },
               ),
@@ -7427,7 +9487,7 @@ class _PublicProfileSheet extends StatefulWidget {
   final bool isOfficial;
   final Future<_ProfileContent> Function() load;
   final VoidCallback onShare;
-  final VoidCallback onMessage;
+  final Future<void> Function() onMessage;
   final void Function(String listingId) onOpenListing;
 
   @override
@@ -7436,6 +9496,19 @@ class _PublicProfileSheet extends StatefulWidget {
 
 class _PublicProfileSheetState extends State<_PublicProfileSheet> {
   late final Future<_ProfileContent> _content = widget.load();
+  bool _openingChat = false;
+
+  /// Starts (or reuses) the direct chat while showing a spinner, so the tap
+  /// never looks like it did nothing during the round-trip.
+  Future<void> _message() async {
+    if (_openingChat) return;
+    setState(() => _openingChat = true);
+    try {
+      await widget.onMessage();
+    } finally {
+      if (mounted) setState(() => _openingChat = false);
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -7532,8 +9605,14 @@ class _PublicProfileSheetState extends State<_PublicProfileSheet> {
             children: [
               Expanded(
                 child: FilledButton.icon(
-                  onPressed: widget.onMessage,
-                  icon: const Icon(Icons.chat_bubble_outline_rounded),
+                  onPressed: _openingChat ? null : _message,
+                  icon: _openingChat
+                      ? const SizedBox(
+                          width: 18,
+                          height: 18,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                      : const Icon(Icons.chat_bubble_outline_rounded),
                   label: Text('Message ${widget.name.split(' ').first}'),
                 ),
               ),

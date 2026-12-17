@@ -12,10 +12,20 @@ const _red = Color(0xFFD32F2F);
 
 /// The host's gate scanner: points the camera at a buyer's QR code, verifies it
 /// and marks it redeemed. A second scan shows a big "EXPIRED".
+///
+/// Pass [eventId] to scope the gate to a single event, so a ticket for a
+/// different event is rejected as invalid even though the same host owns both.
 class EventScannerPage extends StatefulWidget {
-  const EventScannerPage({super.key, required this.client});
+  const EventScannerPage({
+    super.key,
+    required this.client,
+    this.eventId,
+    this.eventTitle,
+  });
 
   final SupabaseClient client;
+  final String? eventId;
+  final String? eventTitle;
 
   @override
   State<EventScannerPage> createState() => _EventScannerPageState();
@@ -48,7 +58,7 @@ class _EventScannerPageState extends State<EventScannerPage> {
       await _controller.stop();
       final outcome = await EventsService(
         client: widget.client,
-      ).scanTicket(raw.trim());
+      ).scanTicket(raw.trim(), eventId: widget.eventId);
       if (!mounted) return;
       HapticFeedback.mediumImpact();
       setState(() => _outcome = outcome);
@@ -77,7 +87,13 @@ class _EventScannerPageState extends State<EventScannerPage> {
       appBar: AppBar(
         backgroundColor: Colors.transparent,
         foregroundColor: Colors.white,
-        title: const Text('Scan ticket'),
+        title: Text(
+          widget.eventTitle == null || widget.eventTitle!.isEmpty
+              ? 'Scan ticket'
+              : 'Scan · ${widget.eventTitle}',
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+        ),
         actions: [
           IconButton(
             tooltip: 'Torch',

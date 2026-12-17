@@ -175,3 +175,59 @@ end;
 $$;
 revoke all on function public.admin_platform_stats() from public;
 grant execute on function public.admin_platform_stats() to authenticated;
+
+-- --- admin_message_member: a Campy admin DMs one member --------------------
+-- Sibling of send_official_message() (in push_welcome_wanted_migration.sql),
+-- but guarded by is_campy_admin() instead of the "verified official account"
+-- flag, so any admin can message any member straight from the Chats inbox.
+-- The member gets it as an ordinary direct conversation, exactly like the
+-- sign-up welcome DM.
+create or replace function public.admin_message_member(
+  p_recipient uuid,
+  p_body text
+)
+returns uuid
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  actor uuid := (select auth.uid());
+  conversation_uuid uuid;
+begin
+  if not (select public.is_campy_admin()) then
+    raise exception 'Only Campy admins can message members';
+  end if;
+  if p_recipient is null then raise exception 'Choose a recipient'; end if;
+  if p_recipient = actor then raise exception 'You cannot message yourself'; end if;
+  if length(btrim(coalesce(p_body, ''))) < 1 then raise exception 'Write a message'; end if;
+
+  select c.id into conversation_uuid
+  from public.conversations c
+  where c.listing_id is null and c.wanted_post_id is null
+    and ((c.participant_a = actor and c.participant_b = p_recipient)
+      or (c.participant_a = p_recipient and c.participant_b = actor))
+  limit 1;
+
+  if conversation_uuid is null then
+    insert into public.conversations (participant_a, participant_b)
+    values (actor, p_recipient)
+    returning id into conversation_uuid;
+  end if;
+
+  insert into public.messages (conversation_id, sender_id, body)
+  values (conversation_uuid, actor, p_body);
+
+  insert into public.notifications
+    (recipient_id, sender_id, kind, title, body, conversation_id, data)
+  values (
+    p_recipient, actor, 'campy_official_message', 'Campy admin', p_body,
+    conversation_uuid,
+    jsonb_build_object('conversation_id', conversation_uuid, 'official', true)
+  );
+
+  return conversation_uuid;
+end;
+$$;
+revoke all on function public.admin_message_member(uuid, text) from public;
+grant execute on function public.admin_message_member(uuid, text) to authenticated;

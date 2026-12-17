@@ -143,7 +143,16 @@ class WalletService {
         .select('balance_ugx')
         .eq('user_id', userId)
         .maybeSingle();
-    return (row?['balance_ugx'] as num?)?.round() ?? 0;
+    if (row != null) return (row['balance_ugx'] as num?)?.round() ?? 0;
+    // No wallet row yet (e.g. an account created before the wallet trigger):
+    // `wallet_my_account` creates it on first read, so the balance is real
+    // instead of always showing an empty wallet.
+    try {
+      final account = await this.account();
+      return account.balanceUgx;
+    } catch (_) {
+      return 0;
+    }
   }
 
   Future<List<WalletTransaction>> transactions({int limit = 100}) async {

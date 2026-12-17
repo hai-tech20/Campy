@@ -7,6 +7,7 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 import '../services/ads_service.dart';
 import '../services/storage_service.dart';
 import 'cached_image.dart';
+import 'loading_button.dart';
 
 const _orange = Color(0xFFF36B21);
 const _navy = Color(0xFF172746);
@@ -645,19 +646,16 @@ class _PromoDialog extends StatelessWidget {
                     ),
                   ],
                   const SizedBox(height: 16),
-                  SizedBox(
-                    width: double.infinity,
-                    child: FilledButton(
-                      style: FilledButton.styleFrom(backgroundColor: _orange),
-                      onPressed: () async {
-                        await AdsService(client: client)
-                            .recordEvent(ad.campaignId, 'click');
-                        if (!context.mounted) return;
-                        Navigator.of(context).pop();
-                        onOpen(ad);
-                      },
-                      child: Text(ad.ctaLabel ?? 'View offer'),
-                    ),
+                  CampyLoadingButton(
+                    label: ad.ctaLabel ?? 'View offer',
+                    style: FilledButton.styleFrom(backgroundColor: _orange),
+                    onPressed: () async {
+                      await AdsService(client: client)
+                          .recordEvent(ad.campaignId, 'click');
+                      if (!context.mounted) return;
+                      Navigator.of(context).pop();
+                      onOpen(ad);
+                    },
                   ),
                   Align(
                     alignment: Alignment.center,

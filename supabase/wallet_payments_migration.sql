@@ -669,6 +669,11 @@ drop function if exists public.create_listing(
   uuid, uuid, text, text, numeric, boolean, boolean, text, text,
   double precision, double precision, text, integer, uuid, text, text, text
 );
+-- Also drop the rental (18-argument) overload so only one create_listing stays.
+drop function if exists public.create_listing(
+  uuid, uuid, text, text, numeric, boolean, boolean, text, text,
+  double precision, double precision, text, integer, uuid, text, text, text, boolean
+);
 
 create or replace function public.create_listing(
   p_university_id uuid,
@@ -688,6 +693,7 @@ create or replace function public.create_listing(
   p_place_position text default null,
   p_place_note text default null,
   p_tutor_course text default null,
+  p_is_rent boolean default false,
   p_payment_timing text default 'on_delivery',
   p_item_format text default null
 )
@@ -737,7 +743,7 @@ begin
     pickup_latitude, pickup_longitude, pickup_place_id,
     place_id, place_position, place_note,
     price_currency, quantity_available, status, tutor_course,
-    payment_timing, item_format
+    is_rent, payment_timing, item_format
   ) values (
     seller, p_university_id, p_category_id, trim(p_title),
     coalesce(p_description, ''), case when p_is_free then 0 else p_price end,
@@ -749,7 +755,7 @@ begin
     p_place_id, coalesce(nullif(p_place_position, ''), 'at'),
     nullif(btrim(coalesce(p_place_note, '')), ''),
     'UGX', p_quantity, 'active', tutor_course_value,
-    timing, item_format_value
+    coalesce(p_is_rent, false), timing, item_format_value
   ) returning id into listing_uuid;
 
   if tutor_course_value is not null then
@@ -773,9 +779,9 @@ end;
 $$;
 revoke all on function public.create_listing(
   uuid, uuid, text, text, numeric, boolean, boolean, text, text,
-  double precision, double precision, text, integer, uuid, text, text, text, text, text
+  double precision, double precision, text, integer, uuid, text, text, text, boolean, text, text
 ) from public;
 grant execute on function public.create_listing(
   uuid, uuid, text, text, numeric, boolean, boolean, text, text,
-  double precision, double precision, text, integer, uuid, text, text, text, text, text
+  double precision, double precision, text, integer, uuid, text, text, text, boolean, text, text
 ) to authenticated;

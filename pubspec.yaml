@@ -37,6 +37,8 @@ dependencies:
   cupertino_icons: ^1.0.8
   supabase_flutter: ^2.18.5
   image_picker: ^1.2.3
+  # Lets a seller attach the PDF/Word file for a soft-copy book listing.
+  file_picker: ^8.1.7
   shared_preferences: ^2.3.3
   flutter_map: ^8.2.2
   latlong2: ^0.9.1

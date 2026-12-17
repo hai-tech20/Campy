@@ -187,6 +187,56 @@ class CampyEvent {
     seatsSold: seatsSold,
     status: status,
   );
+
+  /// Compact representation kept in the offline cache so the host dashboard
+  /// stays visible on a poor connection.
+  Map<String, dynamic> toCacheJson() => {
+    'id': id,
+    'host_id': hostId,
+    'host_name': hostName,
+    'title': title,
+    'description': description,
+    'event_type': eventType,
+    'location': location,
+    'pickup_location': pickupLocation,
+    'starts_at': startsAt.toIso8601String(),
+    'sales_close_at': salesCloseAt.toIso8601String(),
+    'poster_path': posterPath,
+    'ticket_price_ugx': ticketPriceUgx,
+    'early_bird_price_ugx': earlyBirdPriceUgx,
+    'early_bird_until': earlyBirdUntil?.toIso8601String(),
+    'couples_price_ugx': couplesPriceUgx,
+    'max_tickets': maxTickets,
+    'seats_sold': seatsSold,
+    'status': status,
+  };
+
+  static CampyEvent fromCacheJson(Map<String, dynamic> json) => CampyEvent(
+    id: json['id'] as String? ?? '',
+    hostId: json['host_id'] as String? ?? '',
+    hostName: json['host_name'] as String?,
+    title: json['title'] as String? ?? 'Event',
+    description: json['description'] as String? ?? '',
+    eventType: json['event_type'] as String? ?? 'other',
+    location: json['location'] as String?,
+    pickupLocation: json['pickup_location'] as String?,
+    startsAt:
+        DateTime.tryParse(json['starts_at'] as String? ?? '') ??
+        DateTime.now(),
+    salesCloseAt:
+        DateTime.tryParse(json['sales_close_at'] as String? ?? '') ??
+        DateTime.now(),
+    posterPath: json['poster_path'] as String?,
+    ticketPriceUgx: (json['ticket_price_ugx'] as num?)?.round() ?? 0,
+    earlyBirdPriceUgx: (json['early_bird_price_ugx'] as num?)?.round(),
+    earlyBirdUntil: DateTime.tryParse(
+      json['early_bird_until'] as String? ?? '',
+    ),
+    couplesPriceUgx: (json['couples_price_ugx'] as num?)?.round(),
+    maxTickets: (json['max_tickets'] as num?)?.toInt(),
+    seatsSold: (json['seats_sold'] as num?)?.toInt() ?? 0,
+    status: json['status'] as String? ?? 'active',
+  );
 }
 
 /// A ticket owned by a buyer (and scanned by its host).
@@ -272,6 +322,54 @@ class CampyTicket {
       'id,event_id,host_id,buyer_id,ticket_type,seats,total_ugx,buyer_name,'
       'buyer_phone,qr_code,status,created_at,redeemed_at,'
       'events(title,starts_at,location,poster_path),profiles!host_id(name)';
+
+  /// Compact representation kept in the offline cache so the buyer's tickets
+  /// stay visible on a poor connection.
+  Map<String, dynamic> toCacheJson() => {
+    'id': id,
+    'event_id': eventId,
+    'host_id': hostId,
+    'buyer_id': buyerId,
+    'ticket_type': ticketType,
+    'seats': seats,
+    'total_ugx': totalUgx,
+    'buyer_name': buyerName,
+    'buyer_phone': buyerPhone,
+    'qr_code': qrCode,
+    'status': status,
+    'created_at': createdAt.toIso8601String(),
+    'event_title': eventTitle,
+    'event_starts_at': eventStartsAt.toIso8601String(),
+    'event_location': eventLocation,
+    'poster_path': posterPath,
+    'host_name': hostName,
+    'redeemed_at': redeemedAt?.toIso8601String(),
+  };
+
+  static CampyTicket fromCacheJson(Map<String, dynamic> json) => CampyTicket(
+    id: json['id'] as String? ?? '',
+    eventId: json['event_id'] as String? ?? '',
+    hostId: json['host_id'] as String? ?? '',
+    buyerId: json['buyer_id'] as String? ?? '',
+    ticketType: json['ticket_type'] as String? ?? 'individual',
+    seats: (json['seats'] as num?)?.toInt() ?? 1,
+    totalUgx: (json['total_ugx'] as num?)?.round() ?? 0,
+    buyerName: json['buyer_name'] as String? ?? '',
+    buyerPhone: json['buyer_phone'] as String? ?? '',
+    qrCode: json['qr_code'] as String? ?? '',
+    status: json['status'] as String? ?? 'valid',
+    createdAt:
+        DateTime.tryParse(json['created_at'] as String? ?? '') ??
+        DateTime.now(),
+    eventTitle: json['event_title'] as String? ?? 'Event',
+    eventStartsAt:
+        DateTime.tryParse(json['event_starts_at'] as String? ?? '') ??
+        DateTime.now(),
+    eventLocation: json['event_location'] as String?,
+    posterPath: json['poster_path'] as String?,
+    hostName: json['host_name'] as String?,
+    redeemedAt: DateTime.tryParse(json['redeemed_at'] as String? ?? ''),
+  );
 }
 
 // ---------------------------------------------------------------------------
@@ -514,10 +612,16 @@ class EventsService {
   }
 
   /// Verifies one QR code at the gate. Creates the redemption on first scan.
-  Future<ScanOutcome> scanTicket(String qrCode) async {
+  ///
+  /// When [eventId] is given the gate is scoped to that event: a ticket for a
+  /// different event is rejected as invalid, even if the host owns both.
+  Future<ScanOutcome> scanTicket(String qrCode, {String? eventId}) async {
     final result = await client.rpc(
       'scan_event_ticket',
-      params: {'p_qr_code': qrCode},
+      params: {
+        'p_qr_code': qrCode,
+        if (eventId != null && eventId.isNotEmpty) 'p_event_id': eventId,
+      },
     );
     return ScanOutcome.fromRpc((result as Map).cast<String, dynamic>());
   }

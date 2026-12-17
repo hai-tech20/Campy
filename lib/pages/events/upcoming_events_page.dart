@@ -1,7 +1,10 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../../services/events_service.dart';
+import '../../services/offline_cache.dart';
 import '../../widgets/cached_image.dart';
 import '../../widgets/event_ticket_card.dart';
 import 'event_scanner_page.dart';
@@ -27,10 +30,53 @@ class BuyerUpcomingEventsPage extends StatefulWidget {
 }
 
 class _BuyerUpcomingEventsPageState extends State<BuyerUpcomingEventsPage> {
-  late Future<List<CampyTicket>> _tickets = _load();
+  late Future<_TicketsData> _tickets = _load();
 
-  Future<List<CampyTicket>> _load() =>
-      EventsService(client: widget.client).myTickets();
+  @override
+  void initState() {
+    super.initState();
+    unawaited(OfflineCache.warmUp());
+  }
+
+  Future<_TicketsData> _load() async {
+    try {
+      final tickets = await EventsService(client: widget.client).myTickets();
+      _cacheTickets(tickets);
+      return _TicketsData(tickets: tickets, fromCache: false);
+    } catch (_) {
+      final cached = _readCachedTickets();
+      if (cached.isEmpty) rethrow;
+      return _TicketsData(tickets: cached, fromCache: true);
+    }
+  }
+
+  /// Persists [tickets] so they survive a later offline launch. Best-effort:
+  /// never throws, so caching can't break the live path.
+  void _cacheTickets(List<CampyTicket> tickets) {
+    try {
+      unawaited(
+        OfflineCache.put(OfflineCacheKeys.tickets, [
+          for (final ticket in tickets) ticket.toCacheJson(),
+        ]),
+      );
+    } catch (_) {
+      // Caching must never break the live path.
+    }
+  }
+
+  /// The last saved tickets, or an empty list when nothing is cached.
+  List<CampyTicket> _readCachedTickets() {
+    try {
+      final rows = OfflineCache.readList(OfflineCacheKeys.tickets);
+      if (rows == null) return const [];
+      return [
+        for (final row in rows)
+          if (row is Map) CampyTicket.fromCacheJson(row.cast<String, dynamic>()),
+      ];
+    } catch (_) {
+      return const [];
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -38,7 +84,7 @@ class _BuyerUpcomingEventsPageState extends State<BuyerUpcomingEventsPage> {
       appBar: AppBar(title: const Text('Upcoming events')),
       body: RefreshIndicator(
         onRefresh: () async => setState(() => _tickets = _load()),
-        child: FutureBuilder<List<CampyTicket>>(
+        child: FutureBuilder<_TicketsData>(
           future: _tickets,
           builder: (context, snapshot) {
             if (snapshot.hasError) {
@@ -51,7 +97,8 @@ class _BuyerUpcomingEventsPageState extends State<BuyerUpcomingEventsPage> {
             if (!snapshot.hasData) {
               return const Center(child: CircularProgressIndicator());
             }
-            final tickets = snapshot.data!;
+            final data = snapshot.data!;
+            final tickets = data.tickets;
             if (tickets.isEmpty) {
               return const _Message(
                 icon: Icons.confirmation_number_outlined,
@@ -59,15 +106,25 @@ class _BuyerUpcomingEventsPageState extends State<BuyerUpcomingEventsPage> {
                 message: 'Tickets you buy will appear here.',
               );
             }
-            return ListView.separated(
-              padding: const EdgeInsets.fromLTRB(16, 16, 16, 28),
-              itemCount: tickets.length,
-              separatorBuilder: (_, _) => const SizedBox(height: 12),
-              itemBuilder: (context, index) => _BuyerTicketTile(
-                client: widget.client,
-                ticket: tickets[index],
-                onOpen: () => _openTicket(tickets[index]),
-              ),
+            return Column(
+              children: [
+                if (data.fromCache)
+                  const _OfflineNotice(
+                    message: "Showing saved tickets — you're offline",
+                  ),
+                Expanded(
+                  child: ListView.separated(
+                    padding: const EdgeInsets.fromLTRB(16, 16, 16, 28),
+                    itemCount: tickets.length,
+                    separatorBuilder: (_, _) => const SizedBox(height: 12),
+                    itemBuilder: (context, index) => _BuyerTicketTile(
+                      client: widget.client,
+                      ticket: tickets[index],
+                      onOpen: () => _openTicket(tickets[index]),
+                    ),
+                  ),
+                ),
+              ],
             );
           },
         ),
@@ -82,6 +139,14 @@ class _BuyerUpcomingEventsPageState extends State<BuyerUpcomingEventsPage> {
       ),
     );
   }
+}
+
+/// The buyer's tickets plus whether they came from the offline cache.
+class _TicketsData {
+  const _TicketsData({required this.tickets, required this.fromCache});
+
+  final List<CampyTicket> tickets;
+  final bool fromCache;
 }
 
 class _BuyerTicketTile extends StatelessWidget {
@@ -199,11 +264,56 @@ class HostUpcomingEventsPage extends StatefulWidget {
 class _HostUpcomingEventsPageState extends State<HostUpcomingEventsPage> {
   late Future<_HostEventsData> _data = _load();
 
+  @override
+  void initState() {
+    super.initState();
+    unawaited(OfflineCache.warmUp());
+  }
+
   Future<_HostEventsData> _load() async {
-    final service = EventsService(client: widget.client);
-    final events = await service.hostedEvents();
-    final tickets = await service.ticketsForHost();
-    return _HostEventsData(events: events, tickets: tickets);
+    try {
+      final service = EventsService(client: widget.client);
+      final events = await service.hostedEvents();
+      final tickets = await service.ticketsForHost();
+      _cacheEvents(events);
+      return _HostEventsData(events: events, tickets: tickets);
+    } catch (_) {
+      final cached = _readCachedEvents();
+      if (cached.isEmpty) rethrow;
+      return _HostEventsData(
+        events: cached,
+        tickets: const [],
+        fromCache: true,
+      );
+    }
+  }
+
+  /// Persists [events] so they survive a later offline launch. Best-effort:
+  /// never throws, so caching can't break the live path.
+  void _cacheEvents(List<CampyEvent> events) {
+    try {
+      unawaited(
+        OfflineCache.put(OfflineCacheKeys.upcomingEvents, [
+          for (final event in events) event.toCacheJson(),
+        ]),
+      );
+    } catch (_) {
+      // Caching must never break the live path.
+    }
+  }
+
+  /// The last saved events, or an empty list when nothing is cached.
+  List<CampyEvent> _readCachedEvents() {
+    try {
+      final rows = OfflineCache.readList(OfflineCacheKeys.upcomingEvents);
+      if (rows == null) return const [];
+      return [
+        for (final row in rows)
+          if (row is Map) CampyEvent.fromCacheJson(row.cast<String, dynamic>()),
+      ];
+    } catch (_) {
+      return const [];
+    }
   }
 
   @override
@@ -250,21 +360,32 @@ class _HostUpcomingEventsPageState extends State<HostUpcomingEventsPage> {
                 message: 'Post an event from the sell page to start selling tickets.',
               );
             }
-            return ListView(
-              padding: const EdgeInsets.fromLTRB(16, 16, 16, 100),
+            return Column(
               children: [
-                _summaryCard(context, data),
-                const SizedBox(height: 18),
-                for (final event in data.events)
-                  Padding(
-                    padding: const EdgeInsets.only(bottom: 12),
-                    child: _HostEventTile(
-                      client: widget.client,
-                      event: event,
-                      earnedUgx: data.earnedFor(event.id),
-                      sold: data.soldFor(event.id),
-                    ),
+                if (data.fromCache)
+                  const _OfflineNotice(
+                    message: "Showing saved events — you're offline",
                   ),
+                Expanded(
+                  child: ListView(
+                    padding: const EdgeInsets.fromLTRB(16, 16, 16, 100),
+                    children: [
+                      _summaryCard(context, data),
+                      const SizedBox(height: 18),
+                      for (final event in data.events)
+                        Padding(
+                          padding: const EdgeInsets.only(bottom: 12),
+                          child: _HostEventTile(
+                            client: widget.client,
+                            event: event,
+                            earnedUgx: data.earnedFor(event.id),
+                            sold: data.soldFor(event.id),
+                            onScan: () => _openScanner(event: event),
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
               ],
             );
           },
@@ -273,10 +394,14 @@ class _HostUpcomingEventsPageState extends State<HostUpcomingEventsPage> {
     );
   }
 
-  void _openScanner() {
+  void _openScanner({CampyEvent? event}) {
     Navigator.of(context).push<void>(
       MaterialPageRoute<void>(
-        builder: (_) => EventScannerPage(client: widget.client),
+        builder: (_) => EventScannerPage(
+          client: widget.client,
+          eventId: event?.id,
+          eventTitle: event?.title,
+        ),
       ),
     );
   }
@@ -351,12 +476,14 @@ class _HostEventTile extends StatelessWidget {
     required this.event,
     required this.earnedUgx,
     required this.sold,
+    required this.onScan,
   });
 
   final SupabaseClient client;
   final CampyEvent event;
   final int earnedUgx;
   final int sold;
+  final VoidCallback onScan;
 
   @override
   Widget build(BuildContext context) {
@@ -465,6 +592,18 @@ class _HostEventTile extends StatelessWidget {
                   fontSize: 14,
                 ),
               ),
+              const SizedBox(height: 8),
+              TextButton.icon(
+                onPressed: onScan,
+                icon: const Icon(Icons.qr_code_scanner_rounded, size: 16),
+                label: const Text('Scan'),
+                style: TextButton.styleFrom(
+                  padding: const EdgeInsets.symmetric(horizontal: 8),
+                  minimumSize: const Size(0, 32),
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  foregroundColor: _teal,
+                ),
+              ),
             ],
           ),
         ],
@@ -482,10 +621,18 @@ class _HostEventTile extends StatelessWidget {
 
 /// Everything the host dashboard needs in one pass.
 class _HostEventsData {
-  const _HostEventsData({required this.events, required this.tickets});
+  const _HostEventsData({
+    required this.events,
+    required this.tickets,
+    this.fromCache = false,
+  });
 
   final List<CampyEvent> events;
   final List<CampyTicket> tickets;
+
+  /// Whether [events] were served from the offline cache instead of a live
+  /// fetch.
+  final bool fromCache;
 
   int get totalSold => tickets.fold(0, (sum, t) => sum + t.seats);
 
@@ -498,6 +645,41 @@ class _HostEventsData {
   int earnedFor(String eventId) => tickets
       .where((t) => t.eventId == eventId)
       .fold(0, (sum, t) => sum + t.totalUgx);
+}
+
+/// Subtle hint shown when a screen renders data from the offline cache.
+class _OfflineNotice extends StatelessWidget {
+  const _OfflineNotice({required this.message});
+
+  final String message;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      margin: const EdgeInsets.fromLTRB(16, 12, 16, 0),
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+      decoration: BoxDecoration(
+        color: _orange.withValues(alpha: 0.12),
+        borderRadius: BorderRadius.circular(12),
+      ),
+      child: Row(
+        children: [
+          const Icon(Icons.cloud_off_outlined, size: 18, color: _orange),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(
+              message,
+              style: const TextStyle(
+                color: _navy,
+                fontWeight: FontWeight.w700,
+                fontSize: 12.5,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
 }
 
 /// Small empty/error state shared by the two pages.

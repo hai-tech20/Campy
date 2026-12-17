@@ -88,11 +88,13 @@ class VendorProduct {
     required this.quantityAvailable,
     required this.status,
     required this.photoCount,
+    this.photoPath,
     this.boostedUntil,
   });
 
   factory VendorProduct.fromMap(Map<String, dynamic> map) {
     final photos = map['listing_photos'];
+    final first = photos is List && photos.isNotEmpty ? photos.first : null;
     return VendorProduct(
       id: map['id'] as String,
       title: map['title'] as String? ?? '',
@@ -101,6 +103,7 @@ class VendorProduct {
       quantityAvailable: (map['quantity_available'] as num?)?.toInt() ?? 0,
       status: map['status'] as String? ?? 'active',
       photoCount: photos is List ? photos.length : 0,
+      photoPath: first is Map ? first['storage_path'] as String? : null,
       boostedUntil: DateTime.tryParse('${map['boosted_until']}'),
     );
   }
@@ -112,6 +115,9 @@ class VendorProduct {
   final int quantityAvailable;
   final String status;
   final int photoCount;
+
+  /// Storage path of the listing's first photo, if any.
+  final String? photoPath;
   final DateTime? boostedUntil;
 
   bool get isBoosted =>
@@ -151,6 +157,81 @@ class VendorService {
         .eq('owner_id', uid)
         .maybeSingle();
     return row == null ? null : VendorShop.fromMap(row);
+  }
+
+  /// Reads any single shop by id (shops are publicly readable, so this also
+  /// works for guests). Mirrors the `vendor_shops` table/columns used by
+  /// [myShop].
+  Future<VendorShop?> shopById(String shopId) async {
+    final row = await client
+        .from('vendor_shops')
+        .select()
+        .eq('id', shopId)
+        .maybeSingle();
+    return row == null ? null : VendorShop.fromMap(row);
+  }
+
+  /// Reads a shop's public (active) products.
+  ///
+  /// `listings` has no direct shop column; a listing belongs to a shop when
+  /// its seller is the shop owner (`listings.seller_id` = `vendor_shops
+  /// .owner_id`), the same link `boost_listing` uses. Selects the same columns
+  /// as [myProducts] and only surfaces active listings.
+  Future<List<VendorProduct>> productsForShop(String shopId) async {
+    final shop = await shopById(shopId);
+    final ownerId = shop?.ownerId;
+    if (ownerId == null || ownerId.isEmpty) return const [];
+    final rows = await client
+        .from('listings')
+        .select(
+          'id,title,price,is_free,quantity_available,status,boosted_until,listing_photos(storage_path)',
+        )
+        .eq('seller_id', ownerId)
+        .eq('status', 'active')
+        .order('created_at', ascending: false);
+    return [
+      for (final row in rows) VendorProduct.fromMap(row),
+    ];
+  }
+
+  /// Shops to feature on the home rail. Verified shops surface first.
+  Future<List<VendorShop>> featuredShops({int limit = 20}) async {
+    final rows = await client
+        .from('vendor_shops')
+        .select()
+        .order('created_at', ascending: false)
+        .limit(limit);
+    final shops = [
+      for (final row in (rows as List))
+        VendorShop.fromMap((row as Map).cast<String, dynamic>()),
+    ];
+    shops.sort((a, b) {
+      if (a.isVerified == b.isVerified) return 0;
+      return a.isVerified ? -1 : 1;
+    });
+    return shops;
+  }
+
+  /// The shop id a listing belongs to, or null if it has no shop.
+  ///
+  /// `listings` has no `shop_id`/`vendor_id` column, so the link is resolved
+  /// through the seller: `listings.seller_id` matches `vendor_shops.owner_id`
+  /// (mirrors `boost_listing`). Returns null when the listing is missing or
+  /// its seller has no shop.
+  Future<String?> shopIdForListing(String listingId) async {
+    final listing = await client
+        .from('listings')
+        .select('seller_id')
+        .eq('id', listingId)
+        .maybeSingle();
+    final ownerId = listing?['seller_id'] as String?;
+    if (ownerId == null) return null;
+    final shop = await client
+        .from('vendor_shops')
+        .select('id')
+        .eq('owner_id', ownerId)
+        .maybeSingle();
+    return shop?['id'] as String?;
   }
 
   Future<String> upsertShop({
@@ -326,6 +407,19 @@ class VendorService {
     'admin_set_shop_status',
     params: {'p_shop_id': shopId, 'p_status': status},
   );
+
+  /// Sends one member a direct message as Campy admin. Returns the id of the
+  /// conversation it was dropped into, so the caller can open it.
+  Future<String?> adminMessageMember({
+    required String recipientId,
+    required String body,
+  }) async {
+    final result = await client.rpc(
+      'admin_message_member',
+      params: {'p_recipient': recipientId, 'p_body': body},
+    );
+    return result as String?;
+  }
 
   Future<Map<String, dynamic>> adminPlatformStats() async {
     final result = await client.rpc('admin_platform_stats');

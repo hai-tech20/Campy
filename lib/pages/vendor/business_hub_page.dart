@@ -7,6 +7,7 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 import '../../services/storage_service.dart';
 import '../../services/vendor_service.dart';
 import '../../widgets/cached_image.dart';
+import '../../widgets/loading_button.dart';
 import '../admin/admin_hub_page.dart';
 import 'admin_ads_page.dart';
 import 'promotion_wizard_page.dart';
@@ -27,12 +28,20 @@ class BusinessHub extends StatefulWidget {
     this.universityId,
     this.universityName = '',
     required this.onSell,
+    this.onOpenWants,
+    this.onPostGig,
   });
 
   final SupabaseClient client;
   final String? universityId;
   final String universityName;
   final VoidCallback onSell;
+
+  /// Opens the campus Wants & Gigs board from the Business hub.
+  final VoidCallback? onOpenWants;
+
+  /// Opens the "Post a gig" form from the Business hub.
+  final VoidCallback? onPostGig;
 
   @override
   State<BusinessHub> createState() => _BusinessHubState();
@@ -62,6 +71,8 @@ class _BusinessHubState extends State<BusinessHub> {
   bool _isAdmin = false;
   bool _loading = true;
   bool _busy = false;
+  String? _busyProductId;
+  String? _busyCampaignId;
   String _section = 'Shop';
 
   @override
@@ -188,16 +199,14 @@ class _BusinessHubState extends State<BusinessHub> {
               const SizedBox(height: 16),
               ..._shopFormFields(),
               const SizedBox(height: 20),
-              FilledButton(
-                onPressed: _busy
-                    ? null
-                    : () async {
-                        await _saveShop();
-                        if (sheetContext.mounted) {
-                          Navigator.of(sheetContext).pop();
-                        }
-                      },
-                child: const Text('Save changes'),
+              CampyLoadingButton(
+                label: 'Save changes',
+                onPressed: () async {
+                  await _saveShop();
+                  if (sheetContext.mounted) {
+                    Navigator.of(sheetContext).pop();
+                  }
+                },
               ),
             ],
           ),
@@ -260,6 +269,7 @@ class _BusinessHubState extends State<BusinessHub> {
   // --- Product actions ----------------------------------------------------
 
   Future<void> _boostProduct(VendorProduct product) async {
+    setState(() => _busyProductId = product.id);
     try {
       await _vendor.boostListing(product.id, days: 3);
       if (!mounted) return;
@@ -268,6 +278,8 @@ class _BusinessHubState extends State<BusinessHub> {
     } catch (error) {
       if (!mounted) return;
       _showMessage('Could not boost the listing: $error');
+    } finally {
+      if (mounted) setState(() => _busyProductId = null);
     }
   }
 
@@ -286,6 +298,7 @@ class _BusinessHubState extends State<BusinessHub> {
   }
 
   Future<void> _setCampaignStatus(String campaignId, String status) async {
+    setState(() => _busyCampaignId = campaignId);
     try {
       await _vendor.setCampaignStatus(campaignId, status);
       if (!mounted) return;
@@ -293,6 +306,8 @@ class _BusinessHubState extends State<BusinessHub> {
     } catch (error) {
       if (!mounted) return;
       _showMessage('Could not update the promotion: $error');
+    } finally {
+      if (mounted) setState(() => _busyCampaignId = null);
     }
   }
 
@@ -533,21 +548,26 @@ class _BusinessHubState extends State<BusinessHub> {
                   icon: const Icon(Icons.edit_outlined),
                   label: const Text('Edit details'),
                 ),
-                OutlinedButton.icon(
+                CampyLoadingButton(
+                  label: 'Change logo',
+                  icon: Icons.image_outlined,
+                  filled: false,
+                  expand: false,
                   onPressed: () => _changeMedia(isLogo: true),
-                  icon: const Icon(Icons.image_outlined),
-                  label: const Text('Change logo'),
                 ),
-                OutlinedButton.icon(
+                CampyLoadingButton(
+                  label: 'Change banner',
+                  icon: Icons.wallpaper_outlined,
+                  filled: false,
+                  expand: false,
                   onPressed: () => _changeMedia(isLogo: false),
-                  icon: const Icon(Icons.wallpaper_outlined),
-                  label: const Text('Change banner'),
                 ),
                 if (shop.status == 'unverified')
-                  FilledButton.icon(
+                  CampyLoadingButton(
+                    label: 'Request verification',
+                    icon: Icons.verified_outlined,
+                    expand: false,
                     onPressed: _requestVerification,
-                    icon: const Icon(Icons.verified_outlined),
-                    label: const Text('Request verification'),
                   ),
               ],
             ),
@@ -639,8 +659,16 @@ class _BusinessHubState extends State<BusinessHub> {
             ),
           ),
           TextButton(
-            onPressed: () => _boostProduct(product),
-            child: const Text('Boost 3 days'),
+            onPressed: _busyProductId == product.id
+                ? null
+                : () => _boostProduct(product),
+            child: _busyProductId == product.id
+                ? const SizedBox(
+                    width: 18,
+                    height: 18,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  )
+                : const Text('Boost 3 days'),
           ),
         ],
       ),
@@ -742,16 +770,32 @@ class _BusinessHubState extends State<BusinessHub> {
               Align(
                 alignment: Alignment.centerRight,
                 child: TextButton(
-                  onPressed: () => _setCampaignStatus(stat.campaignId, 'paused'),
-                  child: const Text('Pause'),
+                  onPressed: _busyCampaignId == stat.campaignId
+                      ? null
+                      : () => _setCampaignStatus(stat.campaignId, 'paused'),
+                  child: _busyCampaignId == stat.campaignId
+                      ? const SizedBox(
+                          width: 18,
+                          height: 18,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                      : const Text('Pause'),
                 ),
               )
             else if (stat.status == 'paused')
               Align(
                 alignment: Alignment.centerRight,
                 child: TextButton(
-                  onPressed: () => _setCampaignStatus(stat.campaignId, 'active'),
-                  child: const Text('Resume'),
+                  onPressed: _busyCampaignId == stat.campaignId
+                      ? null
+                      : () => _setCampaignStatus(stat.campaignId, 'active'),
+                  child: _busyCampaignId == stat.campaignId
+                      ? const SizedBox(
+                          width: 18,
+                          height: 18,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                      : const Text('Resume'),
                 ),
               ),
           ],
@@ -879,6 +923,44 @@ class _BusinessHubState extends State<BusinessHub> {
             ),
           ),
         ),
+        if (widget.onOpenWants != null || widget.onPostGig != null) ...[
+          const SizedBox(height: 8),
+          Card(
+            child: Column(
+              children: [
+                if (widget.onOpenWants != null)
+                  ListTile(
+                    leading: const Icon(Icons.forum_outlined, color: _teal),
+                    title: const Text(
+                      'Wants board',
+                      style: TextStyle(fontWeight: FontWeight.w900),
+                    ),
+                    subtitle: const Text(
+                      'See what your campus is looking for.',
+                    ),
+                    trailing: const Icon(Icons.chevron_right),
+                    onTap: widget.onOpenWants,
+                  ),
+                if (widget.onPostGig != null)
+                  ListTile(
+                    leading: const Icon(
+                      Icons.work_outline_rounded,
+                      color: _teal,
+                    ),
+                    title: const Text(
+                      'Post a gig',
+                      style: TextStyle(fontWeight: FontWeight.w900),
+                    ),
+                    subtitle: const Text(
+                      'Offer a service or skill to students.',
+                    ),
+                    trailing: const Icon(Icons.chevron_right),
+                    onTap: widget.onPostGig,
+                  ),
+              ],
+            ),
+          ),
+        ],
         if (_isAdmin) ...[
           const SizedBox(height: 8),
           Card(

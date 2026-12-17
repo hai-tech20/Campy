@@ -10,6 +10,10 @@
       "destination": "/assetlinks.json"
     },
     {
+      "source": "/.well-known/apple-app-site-association",
+      "destination": "/apple-app-site-association"
+    },
+    {
       "source": "/",
       "has": [
         { "type": "query", "key": "listing" },
@@ -32,6 +36,51 @@
         }
       ],
       "destination": "/api/og"
+    },
+    {
+      "source": "/p/:id",
+      "has": [
+        {
+          "type": "header",
+          "key": "user-agent",
+          "value": "(?i).*(whatsapp|facebookexternalhit|facebot|twitterbot|telegrambot|linkedinbot|slackbot|discordbot|googlebot|bingbot|applebot|embedly|pinterest|outbrain|redditbot|skypeuripreview|vkshare|w3c_validator|whatsapp).*"
+        }
+      ],
+      "destination": "/api/og?listing=:id"
+    },
+    {
+      "source": "/product/:id",
+      "has": [
+        {
+          "type": "header",
+          "key": "user-agent",
+          "value": "(?i).*(whatsapp|facebookexternalhit|facebot|twitterbot|telegrambot|linkedinbot|slackbot|discordbot|googlebot|bingbot|applebot|embedly|pinterest|outbrain|redditbot|skypeuripreview|vkshare|w3c_validator|whatsapp).*"
+        }
+      ],
+      "destination": "/api/og?listing=:id"
+    },
+    {
+      "source": "/u/:id",
+      "has": [
+        {
+          "type": "header",
+          "key": "user-agent",
+          "value": "(?i).*(whatsapp|facebookexternalhit|facebot|twitterbot|telegrambot|linkedinbot|slackbot|discordbot|googlebot|bingbot|applebot|embedly|pinterest|outbrain|redditbot|skypeuripreview|vkshare|w3c_validator|whatsapp).*"
+        }
+      ],
+      "destination": "/api/og?u=:id"
+    },
+    {
+      "source": "/p/:id",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/product/:id",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/u/:id",
+      "destination": "/index.html"
     }
   ],
   "headers": [
@@ -44,6 +93,19 @@
     },
     {
       "source": "/assetlinks.json",
+      "headers": [
+        { "key": "Content-Type", "value": "application/json" }
+      ]
+    },
+    {
+      "source": "/.well-known/apple-app-site-association",
+      "headers": [
+        { "key": "Content-Type", "value": "application/json" },
+        { "key": "Cache-Control", "value": "public, max-age=3600" }
+      ]
+    },
+    {
+      "source": "/apple-app-site-association",
       "headers": [
         { "key": "Content-Type", "value": "application/json" }
       ]

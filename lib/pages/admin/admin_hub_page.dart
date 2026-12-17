@@ -26,29 +26,39 @@ class AdminHubPage extends StatefulWidget {
 class _AdminHubPageState extends State<AdminHubPage>
     with SingleTickerProviderStateMixin {
   late final VendorService _vendor = VendorService(client: widget.client);
-  late final TabController _tabs = TabController(length: 3, vsync: this);
+  late final TabController _tabs = TabController(length: 4, vsync: this);
 
   final _searchController = TextEditingController();
+  final _broadcastTitleController = TextEditingController();
+  final _broadcastBodyController = TextEditingController();
 
   List<Map<String, dynamic>> _members = const [];
   Map<String, dynamic> _stats = const {};
+  List<Map<String, dynamic>> _broadcasts = const [];
   bool _loadingMembers = true;
   bool _loadingStats = true;
+  bool _loadingBroadcasts = true;
   String? _membersError;
   String? _statsError;
+  String? _broadcastsError;
   String? _busyId;
+  bool _sending = false;
+  String _audience = 'all';
 
   @override
   void initState() {
     super.initState();
     _loadMembers();
     _loadStats();
+    _loadBroadcasts();
   }
 
   @override
   void dispose() {
     _tabs.dispose();
     _searchController.dispose();
+    _broadcastTitleController.dispose();
+    _broadcastBodyController.dispose();
     super.dispose();
   }
 
@@ -94,6 +104,70 @@ class _AdminHubPageState extends State<AdminHubPage>
         _statsError = 'Could not load analytics.\n$error';
         _loadingStats = false;
       });
+    }
+  }
+
+  /// Recent campy_announcement rows, newest first. Served by
+  /// `admin_list_broadcasts` in `community_social_migration.sql`.
+  Future<void> _loadBroadcasts() async {
+    setState(() {
+      _loadingBroadcasts = true;
+      _broadcastsError = null;
+    });
+    try {
+      final rows = await widget.client.rpc(
+        'admin_list_broadcasts',
+        params: {'p_limit': 50},
+      );
+      if (!mounted) return;
+      final list = (rows as List<dynamic>)
+          .map((row) => Map<String, dynamic>.from(row as Map))
+          .toList();
+      setState(() {
+        _broadcasts = list;
+        _loadingBroadcasts = false;
+      });
+    } catch (error) {
+      if (!mounted) return;
+      setState(() {
+        _broadcastsError = 'Could not load announcements.\n$error';
+        _loadingBroadcasts = false;
+      });
+    }
+  }
+
+  /// Sends a campy_announcement to the selected audience via `admin_broadcast`.
+  /// The RPC returns how many members it reached.
+  Future<void> _sendAnnouncement() async {
+    final title = _broadcastTitleController.text.trim();
+    if (title.isEmpty) {
+      _notify('Give the announcement a title first.');
+      return;
+    }
+    setState(() => _sending = true);
+    try {
+      final result = await widget.client.rpc(
+        'admin_broadcast',
+        params: {
+          'p_title': title,
+          'p_body': _broadcastBodyController.text.trim(),
+          'p_audience': _audience,
+        },
+      );
+      if (!mounted) return;
+      final count = (result as num?)?.toInt() ?? 0;
+      _notify('Sent to $count member${count == 1 ? '' : 's'}.');
+      _broadcastTitleController.clear();
+      _broadcastBodyController.clear();
+      await _loadBroadcasts();
+    } on PostgrestException catch (error) {
+      if (!mounted) return;
+      _notify('Could not send: ${error.message}');
+    } catch (error) {
+      if (!mounted) return;
+      _notify('Could not send: $error');
+    } finally {
+      if (mounted) setState(() => _sending = false);
     }
   }
 
@@ -195,6 +269,7 @@ class _AdminHubPageState extends State<AdminHubPage>
             Tab(text: 'Members'),
             Tab(text: 'Ads'),
             Tab(text: 'Platform'),
+            Tab(text: 'Broadcast'),
           ],
         ),
         actions: [
@@ -203,6 +278,7 @@ class _AdminHubPageState extends State<AdminHubPage>
             onPressed: () {
               _loadMembers();
               _loadStats();
+              _loadBroadcasts();
             },
             icon: const Icon(Icons.refresh),
           ),
@@ -210,7 +286,7 @@ class _AdminHubPageState extends State<AdminHubPage>
       ),
       body: TabBarView(
         controller: _tabs,
-        children: [_membersTab(), _adsTab(), _platformTab()],
+        children: [_membersTab(), _adsTab(), _platformTab(), _broadcastTab()],
       ),
     );
   }
@@ -546,6 +622,198 @@ class _AdminHubPageState extends State<AdminHubPage>
         ],
       ),
     );
+  }
+
+  // --- Broadcast tab ------------------------------------------------------
+
+  /// Compose a Campy announcement and read recent ones back. Served by
+  /// `admin_broadcast` / `admin_list_broadcasts` in
+  /// `community_social_migration.sql`; both are admin-only.
+  Widget _broadcastTab() {
+    return RefreshIndicator(
+      onRefresh: _loadBroadcasts,
+      child: ListView(
+        padding: const EdgeInsets.fromLTRB(16, 16, 16, 32),
+        children: [
+          _sectionTitle('Compose announcement'),
+          TextField(
+            controller: _broadcastTitleController,
+            textInputAction: TextInputAction.next,
+            maxLength: 160,
+            decoration: const InputDecoration(
+              labelText: 'Title',
+              hintText: 'e.g. Campus market is live',
+              prefixIcon: Icon(Icons.campaign_outlined),
+            ),
+          ),
+          const SizedBox(height: 8),
+          TextField(
+            controller: _broadcastBodyController,
+            minLines: 3,
+            maxLines: 6,
+            maxLength: 1000,
+            decoration: const InputDecoration(
+              labelText: 'Message',
+              hintText: 'Write what every member should know',
+              alignLabelWithHint: true,
+            ),
+          ),
+          const SizedBox(height: 8),
+          SegmentedButton<String>(
+            segments: const [
+              ButtonSegment(
+                value: 'all',
+                label: Text('Everyone'),
+                icon: Icon(Icons.public),
+              ),
+              ButtonSegment(
+                value: 'vendors',
+                label: Text('Vendors'),
+                icon: Icon(Icons.storefront_outlined),
+              ),
+              ButtonSegment(
+                value: 'university',
+                label: Text('My university'),
+                icon: Icon(Icons.school_outlined),
+              ),
+            ],
+            selected: {_audience},
+            onSelectionChanged: _sending
+                ? null
+                : (value) => setState(() => _audience = value.first),
+          ),
+          const SizedBox(height: 16),
+          FilledButton.icon(
+            onPressed: _sending ? null : _sendAnnouncement,
+            style: FilledButton.styleFrom(backgroundColor: _orange),
+            icon: _sending
+                ? const SizedBox(
+                    width: 18,
+                    height: 18,
+                    child: CircularProgressIndicator(
+                      strokeWidth: 2,
+                      color: Colors.white,
+                    ),
+                  )
+                : const Icon(Icons.send_rounded),
+            label: Text(_sending ? 'Sending…' : 'Send announcement'),
+          ),
+          const Divider(height: 40),
+          Row(
+            children: [
+              Expanded(child: _sectionTitle('Recent announcements')),
+              IconButton(
+                tooltip: 'Refresh',
+                onPressed: _loadingBroadcasts ? null : _loadBroadcasts,
+                icon: const Icon(Icons.refresh),
+              ),
+            ],
+          ),
+          _broadcastsBody(),
+        ],
+      ),
+    );
+  }
+
+  Widget _broadcastsBody() {
+    if (_loadingBroadcasts) {
+      return const Padding(
+        padding: EdgeInsets.symmetric(vertical: 32),
+        child: Center(child: CircularProgressIndicator()),
+      );
+    }
+    if (_broadcastsError != null) {
+      return _errorState(_broadcastsError!);
+    }
+    if (_broadcasts.isEmpty) {
+      return _emptyState(
+        'No announcements yet',
+        'Announcements you send will show up here.',
+      );
+    }
+    return Column(
+      children: [
+        for (final broadcast in _broadcasts) _broadcastCard(broadcast),
+      ],
+    );
+  }
+
+  Widget _broadcastCard(Map<String, dynamic> broadcast) {
+    final theme = Theme.of(context);
+    final title = broadcast['title'] as String? ?? 'Announcement';
+    final body = broadcast['body'] as String? ?? '';
+    final createdAt = broadcast['created_at'] as String?;
+    final audience = _audienceLabel(_map(broadcast['data'])['audience'] as String?);
+
+    return Card(
+      margin: const EdgeInsets.only(bottom: 12),
+      child: Padding(
+        padding: const EdgeInsets.all(14),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Expanded(
+                  child: Text(
+                    title,
+                    style: const TextStyle(
+                      fontWeight: FontWeight.w900,
+                      fontSize: 15,
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Chip(
+                  label: Text(audience, style: const TextStyle(fontSize: 11)),
+                  visualDensity: VisualDensity.compact,
+                  side: BorderSide.none,
+                  backgroundColor: const Color(0xFFFFECDD),
+                ),
+              ],
+            ),
+            if (body.isNotEmpty) ...[
+              const SizedBox(height: 6),
+              Text(body, style: theme.textTheme.bodyMedium),
+            ],
+            const SizedBox(height: 8),
+            Row(
+              children: [
+                const Icon(Icons.schedule, size: 14, color: _teal),
+                const SizedBox(width: 4),
+                Text(_broadcastTime(createdAt), style: theme.textTheme.bodySmall),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  String _audienceLabel(String? audience) {
+    switch (audience) {
+      case 'vendors':
+        return 'Vendors';
+      case 'university':
+        return 'My university';
+      default:
+        return 'Everyone';
+    }
+  }
+
+  String _broadcastTime(String? iso) {
+    if (iso == null) return '';
+    final parsed = DateTime.tryParse(iso);
+    if (parsed == null) return '';
+    final diff = DateTime.now().difference(parsed.toLocal());
+    if (diff.inMinutes < 1) return 'Just now';
+    if (diff.inMinutes < 60) return '${diff.inMinutes}m ago';
+    if (diff.inHours < 24) return '${diff.inHours}h ago';
+    if (diff.inDays < 7) return '${diff.inDays}d ago';
+    if (diff.inDays < 30) return '${(diff.inDays / 7).floor()}w ago';
+    if (diff.inDays < 365) return '${(diff.inDays / 30).floor()}mo ago';
+    return '${(diff.inDays / 365).floor()}y ago';
   }
 
   // --- Shared helpers -----------------------------------------------------

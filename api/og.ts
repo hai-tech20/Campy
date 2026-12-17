@@ -107,7 +107,7 @@ async function listingOg(id: string): Promise<OgData | null> {
     title,
     description,
     image,
-    url: `${SITE}/?listing=${encodeURIComponent(id)}`,
+    url: `${SITE}/p/${encodeURIComponent(id)}`,
   };
 }
 
@@ -133,7 +133,7 @@ async function profileOg(id: string): Promise<OgData | null> {
     title: `${name} on Campy`,
     description: `See what ${name} is selling on Campy — the campus marketplace for university students.`,
     image,
-    url: `${SITE}/?u=${encodeURIComponent(id)}`,
+    url: `${SITE}/u/${encodeURIComponent(id)}`,
   };
 }
 
