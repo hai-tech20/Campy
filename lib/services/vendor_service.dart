@@ -14,6 +14,8 @@ class VendorShop {
     this.whatsapp,
     this.hours,
     this.universityId,
+    this.ratingAvg = 0,
+    this.ratingCount = 0,
   });
 
   factory VendorShop.fromMap(Map<String, dynamic> map) => VendorShop(
@@ -28,6 +30,8 @@ class VendorShop {
     whatsapp: map['whatsapp'] as String?,
     hours: map['hours'] as String?,
     universityId: map['university_id'] as String?,
+    ratingAvg: (map['rating_avg'] as num?)?.toDouble() ?? 0,
+    ratingCount: (map['rating_count'] as num?)?.toInt() ?? 0,
   );
 
   final String id;
@@ -41,6 +45,8 @@ class VendorShop {
   final String? whatsapp;
   final String? hours;
   final String? universityId;
+  final double ratingAvg;
+  final int ratingCount;
 
   bool get isVerified => status == 'verified';
   bool get isPending => status == 'pending';
@@ -206,6 +212,10 @@ class VendorService {
         VendorShop.fromMap((row as Map).cast<String, dynamic>()),
     ];
     shops.sort((a, b) {
+      final ratingCompare = b.ratingAvg.compareTo(a.ratingAvg);
+      if (ratingCompare != 0) return ratingCompare;
+      final countCompare = b.ratingCount.compareTo(a.ratingCount);
+      if (countCompare != 0) return countCompare;
       if (a.isVerified == b.isVerified) return 0;
       return a.isVerified ? -1 : 1;
     });
@@ -272,6 +282,13 @@ class VendorService {
 
   Future<void> submitVerification() =>
       client.rpc('submit_vendor_verification');
+
+  Future<void> deleteShop() => client.rpc('delete_my_vendor_shop');
+
+  Future<void> deleteListing(String listingId) => client.rpc(
+    'delete_my_listing',
+    params: {'p_listing_id': listingId},
+  );
 
   Future<void> boostListing(String listingId, {int days = 3}) => client.rpc(
     'boost_listing',

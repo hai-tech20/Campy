@@ -13,6 +13,7 @@ import 'package:image_picker/image_picker.dart';
 import 'package:latlong2/latlong.dart' hide Path;
 import 'package:share_plus/share_plus.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:url_launcher/url_launcher.dart';
 
@@ -39,12 +40,10 @@ import 'widgets/ad_surfaces.dart';
 import 'widgets/app_install_prompt.dart';
 import 'widgets/app_update_dialog.dart';
 import 'widgets/cached_image.dart';
-import 'widgets/events_rail.dart';
 import 'widgets/loading_button.dart';
 import 'widgets/payment_ui.dart';
 import 'widgets/place_picker_page.dart';
 import 'widgets/place_suggestion_field.dart';
-import 'widgets/store_rail.dart';
 import 'widgets/university_logo.dart';
 import 'widgets/university_picker.dart';
 
@@ -84,6 +83,19 @@ ThemeData _campyTheme(Brightness brightness) {
         ? const Color(0xFF111923)
         : const Color(0xFFF7F6F3),
     textTheme: textTheme,
+    iconTheme: IconThemeData(
+      color: dark ? const Color(0xFFE3E8EF) : _navy,
+    ),
+    cardTheme: CardThemeData(
+      color: dark ? const Color(0xFF1C2735) : Colors.white,
+      elevation: 0,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+    ),
+    listTileTheme: ListTileThemeData(
+      iconColor: dark ? const Color(0xFFCAD3DF) : _navy,
+      textColor: dark ? const Color(0xFFF4F3EF) : _navy,
+    ),
+    dividerColor: dark ? const Color(0xFF354255) : const Color(0xFFE7E6E2),
     appBarTheme: AppBarTheme(
       backgroundColor: dark ? const Color(0xFF111923) : const Color(0xFFF7F6F3),
       surfaceTintColor: Colors.transparent,
@@ -198,6 +210,8 @@ class _Listing {
     this.sellerName,
     this.universityId,
     this.allowPayOnDelivery = false,
+    this.ratingAvg = 0,
+    this.ratingCount = 0,
     this.bookFormat,
     this.digitalFilePath,
     this.digitalFileName,
@@ -222,6 +236,8 @@ class _Listing {
 
   /// Campus the listing was posted from. Used to rank the home feed.
   final String? universityId;
+  final double ratingAvg;
+  final int ratingCount;
 
   /// When true the buyer may choose to pay on delivery instead of at checkout.
   final bool allowPayOnDelivery;
@@ -276,6 +292,8 @@ class _Listing {
     'seller_id': sellerId,
     'seller_name': sellerName,
     'university_id': universityId,
+    'rating_avg': ratingAvg,
+    'rating_count': ratingCount,
   };
 
   static _Listing fromCacheJson(Map<String, dynamic> json) => _Listing(
@@ -298,6 +316,8 @@ class _Listing {
     sellerId: json['seller_id'] as String?,
     sellerName: json['seller_name'] as String?,
     universityId: json['university_id'] as String?,
+    ratingAvg: (json['rating_avg'] as num?)?.toDouble() ?? 0,
+    ratingCount: (json['rating_count'] as num?)?.toInt() ?? 0,
   );
 }
 
@@ -587,7 +607,6 @@ class _CampyHomeState extends State<CampyHome> {
   String? _myShopName;
   bool _isCampyAdmin = false;
   String? _officialUserId;
-  List<ActiveAd> _featuredAds = const [];
 
   /// Campus stores, loaded once so a search can surface them as results.
   List<VendorShop> _shops = const [];
@@ -644,7 +663,6 @@ class _CampyHomeState extends State<CampyHome> {
       // The marketplace feed and sponsored rail are visible to everyone,
       // signed in or not, so guests can explore before creating an account.
       unawaited(_loadListings());
-      unawaited(_loadFeaturedAds());
       unawaited(_loadWantedPosts());
       unawaited(_loadShops());
     }
@@ -690,7 +708,6 @@ class _CampyHomeState extends State<CampyHome> {
         });
         // The feed stays browsable after signing out; reload it as a guest.
         unawaited(_loadListings());
-        unawaited(_loadFeaturedAds());
         unawaited(_loadWantedPosts());
       } else {
         _subscribeToNotifications(nextUserId);
@@ -699,7 +716,6 @@ class _CampyHomeState extends State<CampyHome> {
         unawaited(_loadMyCampus());
         unawaited(_loadMyListings());
         unawaited(_rememberAccount());
-        unawaited(_loadFeaturedAds());
         unawaited(_loadWantedPosts());
         unawaited(_maybePromptAccountType());
       }
@@ -1269,7 +1285,6 @@ class _CampyHomeState extends State<CampyHome> {
             ? LatLng(latitude, longitude)
             : null;
       });
-      unawaited(_loadFeaturedAds());
     } on PostgrestException {
       // Campus info is best-effort; forms fall back to text entry.
     } catch (_) {
@@ -1570,6 +1585,8 @@ class _CampyHomeState extends State<CampyHome> {
   // --- Accounts -----------------------------------------------------------
 
   static const _accountsPrefKey = 'campy_accounts_v1';
+  static const _accountSessionsStorage = FlutterSecureStorage();
+  static const _accountSessionPrefix = 'campy.account.session.';
   static const _accountUnreadPrefKey = 'campy_account_unread_v1';
 
   /// Restores the per-account unread counts saved on a previous run.
@@ -1611,6 +1628,17 @@ class _CampyHomeState extends State<CampyHome> {
       list.removeWhere((entry) => entry['id'] == user.id);
       list.insert(0, {'id': user.id, 'email': user.email ?? ''});
       await prefs.setString(_accountsPrefKey, jsonEncode(list));
+      final session = widget.client?.auth.currentSession;
+      final refreshToken = session?.refreshToken;
+      if (refreshToken != null && refreshToken.isNotEmpty) {
+        await _accountSessionsStorage.write(
+          key: '$_accountSessionPrefix${user.id}',
+          value: jsonEncode({
+            'accessToken': session!.accessToken,
+            'refreshToken': session.refreshToken,
+          }),
+        );
+      }
     } catch (_) {
       // Remembering accounts is best-effort.
     }
@@ -2036,20 +2064,6 @@ class _CampyHomeState extends State<CampyHome> {
 
   /// Loads the sponsored vendor rail for the home feed. Best-effort.
   ///
-  /// Ads are served through an RPC that works for guests too, so this runs
-  /// even before the visitor has signed in.
-  Future<void> _loadFeaturedAds() async {
-    final client = widget.client;
-    if (client == null) return;
-    final ads = await AdsService(client: client).activeAds(
-      'featured_vendor',
-      universityId: _myUniversityId,
-      limit: 10,
-    );
-    if (!mounted) return;
-    setState(() => _featuredAds = ads);
-  }
-
   /// Opens whatever an advertisement points to: the promoted listing when it
   /// exists locally, otherwise a lightweight summary of the shop offer.
   void _openActiveAd(ActiveAd ad) {
@@ -2133,8 +2147,17 @@ class _CampyHomeState extends State<CampyHome> {
     if (client == null) return;
     try {
       final shops = await VendorService(client: client).featuredShops();
+      final sorted = [...shops]
+        ..sort((a, b) {
+          final ratingCompare = b.ratingAvg.compareTo(a.ratingAvg);
+          if (ratingCompare != 0) return ratingCompare;
+          final countCompare = b.ratingCount.compareTo(a.ratingCount);
+          if (countCompare != 0) return countCompare;
+          if (a.isVerified != b.isVerified) return a.isVerified ? -1 : 1;
+          return a.name.compareTo(b.name);
+        });
       if (!mounted) return;
-      setState(() => _shops = shops);
+      setState(() => _shops = sorted);
     } catch (_) {
       // The rail still loads its own copy; search simply shows no stores.
     }
@@ -2213,7 +2236,7 @@ class _CampyHomeState extends State<CampyHome> {
       final rows = await client
           .from('listings')
           .select(
-            'id,title,description,price,is_free,is_rent,item_condition,pickup_location,quantity_available,category_id,place_position,place_note,seller_id,university_id,places(name),listing_photos(storage_path,sort_order),payment_timing,item_format,digital_file_path,digital_file_name',
+            'id,title,description,price,is_free,is_rent,item_condition,pickup_location,quantity_available,category_id,place_position,place_note,seller_id,university_id,rating_avg,rating_count,places(name),listing_photos(storage_path,sort_order),payment_timing,item_format,digital_file_path,digital_file_name',
           )
           .eq('status', 'active')
           .gt('quantity_available', 0)
@@ -2545,6 +2568,8 @@ class _CampyHomeState extends State<CampyHome> {
       bookFormat: row['item_format'] as String?,
       digitalFilePath: row['digital_file_path'] as String?,
       digitalFileName: row['digital_file_name'] as String?,
+      ratingAvg: (row['rating_avg'] as num?)?.toDouble() ?? 0,
+      ratingCount: (row['rating_count'] as num?)?.toInt() ?? 0,
     );
   }
 
@@ -3266,6 +3291,39 @@ class _CampyHomeState extends State<CampyHome> {
   }
 
   /// Opens account settings: appearance (theme) and account switching.
+  Future<void> _openAddAccount() async {
+    final useGoogle = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('Add another account'),
+        content: const Text('Sign in with Google or use email and password.'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext),
+            child: const Text('Cancel'),
+          ),
+          OutlinedButton.icon(
+            onPressed: () => Navigator.pop(dialogContext, false),
+            icon: const Icon(Icons.mail_outline_rounded),
+            label: const Text('Email'),
+          ),
+          FilledButton.icon(
+            onPressed: () => Navigator.pop(dialogContext, true),
+            icon: const Icon(Icons.login_rounded),
+            label: const Text('Google'),
+          ),
+        ],
+      ),
+    );
+    if (!mounted || useGoogle == null) return;
+    if (useGoogle) {
+      await _signInWithGoogle();
+    } else {
+      _openEmailAuth();
+    }
+  }
+
+  /// Opens account settings: appearance (theme) and account switching.
   Future<void> _openAccountSettings() async {
     final user = widget.client?.auth.currentUser;
     await Navigator.of(context).push<void>(
@@ -3281,7 +3339,7 @@ class _CampyHomeState extends State<CampyHome> {
           onSwitchAccount: _switchAccount,
           onAddAccount: () {
             Navigator.of(context).pop();
-            _openRegister();
+            unawaited(_openAddAccount());
           },
           onSignOut: () => widget.client?.auth.signOut(),
         ),
@@ -3290,9 +3348,27 @@ class _CampyHomeState extends State<CampyHome> {
   }
 
   /// Signs out of the current account and offers sign-in for another one.
-  Future<void> _switchAccount(String email) async {
-    await widget.client?.auth.signOut();
+  Future<void> _switchAccount(String accountId, String email) async {
+    final client = widget.client;
+    if (client == null) return;
+    try {
+      final encoded = await _accountSessionsStorage.read(
+        key: '$_accountSessionPrefix$accountId',
+      );
+      if (encoded != null && encoded.isNotEmpty) {
+        final saved = jsonDecode(encoded);
+        if (saved is Map && saved['refreshToken'] is String) {
+          await client.auth.setSession(saved['refreshToken'] as String);
+          if (!mounted) return;
+          _showMessage('Switched account.');
+          return;
+        }
+      }
+    } catch (_) {
+      // A saved session may expire or be revoked; fall back to sign-in.
+    }
     if (!mounted) return;
+    await client.auth.signOut();
     _openEmailAuth(initialEmail: email);
   }
 
@@ -3420,7 +3496,18 @@ class _CampyHomeState extends State<CampyHome> {
         appBar: AppBar(
           toolbarHeight: 72,
           titleSpacing: 16,
-          title: const _BrandLockup(),
+          title: Row(
+            children: [
+              const _BrandLockup(),
+              const SizedBox(width: 8),
+              Expanded(
+                child: _TopSearchField(
+                  controller: _searchController,
+                  onChanged: () => setState(() {}),
+                ),
+              ),
+            ],
+          ),
           actions: [
             IconButton(
               tooltip: 'Cart',
@@ -3597,23 +3684,6 @@ class _CampyHomeState extends State<CampyHome> {
             onChanged: (value) => setState(() => _campusFilter = value),
           ),
           const SizedBox(height: 16),
-          TextField(
-            controller: _searchController,
-            onChanged: (_) => setState(() {}),
-            textInputAction: TextInputAction.search,
-            decoration: InputDecoration(
-              hintText: 'Search books, bikes, tutors...',
-              prefixIcon: const Icon(Icons.search_rounded),
-              suffixIcon: IconButton(
-                tooltip: 'Clear search',
-                onPressed: () {
-                  _searchController.clear();
-                  setState(() {});
-                },
-                icon: const Icon(Icons.tune_rounded),
-              ),
-            ),
-          ),
           if (searching && storeMatches.isNotEmpty) ...[
             const SizedBox(height: 18),
             Text(
@@ -3627,42 +3697,14 @@ class _CampyHomeState extends State<CampyHome> {
           ],
           if (!searching && widget.client != null) ...[
             const SizedBox(height: 18),
-            HomeBannerCarousel(
+            HomeSpotlight(
               client: widget.client!,
               universityId: _myUniversityId,
               onOpen: _openActiveAd,
+              fallback: _WelcomeBanner(onSell: _openSellForm),
             ),
-          ],
-          if (!searching && widget.client != null) ...[
-            const SizedBox(height: 18),
-            HomeEventsRail(
-              client: widget.client!,
-              universityId: _myUniversityId,
-            ),
-          ],
-          if (!searching && widget.client != null) ...[
-            HomeStoreRail(
-              client: widget.client!,
-              onOpenListing: _openListingById,
-              onOpenStore: (shop) => _openStore(shop.id, shop: shop),
-            ),
-          ],
-          if (!searching) ...[
-            const SizedBox(height: 18),
-            if (widget.client != null)
-              HomeSpotlight(
-                client: widget.client!,
-                universityId: _myUniversityId,
-                onOpen: _openActiveAd,
-                fallback: _WelcomeBanner(onSell: _openSellForm),
-              )
-            else
-              _WelcomeBanner(onSell: _openSellForm),
-          ],
-          if (_featuredAds.isNotEmpty) ...[
-            const SizedBox(height: 20),
-            FeaturedVendorRail(ads: _featuredAds, onOpen: _openActiveAd),
-          ],
+          ] else if (!searching)
+            _WelcomeBanner(onSell: _openSellForm),
           if (_listings.isEmpty)
             _EmptyState(
               icon: Icons.storefront_outlined,
@@ -3739,32 +3781,14 @@ class _CampyHomeState extends State<CampyHome> {
                 },
               )
             else
-              LayoutBuilder(
-                builder: (context, constraints) {
-                  final columns = constraints.maxWidth > 800
-                      ? 4
-                      : constraints.maxWidth > 560
-                      ? 3
-                      : 2;
-                  return GridView.builder(
-                    itemCount: listings.length,
-                    shrinkWrap: true,
-                    physics: const NeverScrollableScrollPhysics(),
-                    gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-                      crossAxisCount: columns,
-                      crossAxisSpacing: 12,
-                      mainAxisSpacing: 12,
-                      childAspectRatio: columns == 2 ? 0.68 : 0.70,
-                    ),
-                    itemBuilder: (context, index) => _ListingCard(
-                      listing: listings[index],
-                      isFavorite: _favorites.contains(listings[index].id),
-                      onTap: () => _openPurchaseSheet(listings[index]),
-                      onFavorite: () => _toggleFavorite(listings[index].id),
-                      onShare: () => _shareListing(listings[index]),
-                    ),
-                  );
-                },
+              _InterleavedListingFeed(
+                listings: listings,
+                shops: _shops,
+                favorites: _favorites,
+                onOpenListing: _openPurchaseSheet,
+                onFavorite: _toggleFavorite,
+                onShare: _shareListing,
+                onOpenStore: (shop) => _openStore(shop.id, shop: shop),
               ),
           ],
         ],
@@ -5421,6 +5445,51 @@ class _CampyToastState extends State<_CampyToast>
   }
 }
 
+class _TopSearchField extends StatelessWidget {
+  const _TopSearchField({required this.controller, required this.onChanged});
+
+  final TextEditingController controller;
+  final VoidCallback onChanged;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return SizedBox(
+      height: 40,
+      child: TextField(
+        controller: controller,
+        onChanged: (_) => onChanged(),
+        textInputAction: TextInputAction.search,
+        decoration: InputDecoration(
+          hintText: 'Search Campy',
+          hintStyle: TextStyle(
+            color: theme.colorScheme.onSurfaceVariant,
+            fontSize: 12,
+          ),
+          isDense: true,
+          prefixIcon: const Icon(Icons.search_rounded, size: 18),
+          prefixIconConstraints: const BoxConstraints(minWidth: 36),
+          suffixIcon: controller.text.isEmpty
+              ? null
+              : IconButton(
+                  tooltip: 'Clear search',
+                  onPressed: () {
+                    controller.clear();
+                    onChanged();
+                  },
+                  icon: const Icon(Icons.close_rounded, size: 17),
+                ),
+          contentPadding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
+          border: OutlineInputBorder(
+            borderRadius: BorderRadius.circular(20),
+            borderSide: BorderSide.none,
+          ),
+        ),
+      ),
+    );
+  }
+}
+
 class _BrandLockup extends StatelessWidget {
   const _BrandLockup();
 
@@ -5576,6 +5645,146 @@ class _SectionHeading extends StatelessWidget {
       TextButton(onPressed: onAction, child: Text(action)),
     ],
   );
+}
+
+class _InterleavedListingFeed extends StatelessWidget {
+  const _InterleavedListingFeed({
+    required this.listings,
+    required this.shops,
+    required this.favorites,
+    required this.onOpenListing,
+    required this.onFavorite,
+    required this.onShare,
+    required this.onOpenStore,
+  });
+
+  final List<_Listing> listings;
+  final List<VendorShop> shops;
+  final Set<String> favorites;
+  final void Function(_Listing listing) onOpenListing;
+  final void Function(String listingId) onFavorite;
+  final void Function(_Listing listing) onShare;
+  final void Function(VendorShop shop) onOpenStore;
+
+  @override
+  Widget build(BuildContext context) => LayoutBuilder(
+    builder: (context, constraints) {
+      final columns = constraints.maxWidth > 800
+          ? 4
+          : constraints.maxWidth > 560
+          ? 3
+          : 2;
+      final itemsPerGroup = columns * 3;
+      final groups = <Widget>[];
+      for (var start = 0; start < listings.length; start += itemsPerGroup) {
+        final end = (start + itemsPerGroup) > listings.length
+            ? listings.length
+            : start + itemsPerGroup;
+        final group = listings.sublist(start, end);
+        groups.add(
+          GridView.builder(
+            itemCount: group.length,
+            shrinkWrap: true,
+            physics: const NeverScrollableScrollPhysics(),
+            gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+              crossAxisCount: columns,
+              crossAxisSpacing: 12,
+              mainAxisSpacing: 12,
+              childAspectRatio: columns == 2 ? 0.68 : 0.70,
+            ),
+            itemBuilder: (context, index) {
+              final listing = group[index];
+              return _ListingCard(
+                listing: listing,
+                isFavorite: favorites.contains(listing.id),
+                onTap: () => onOpenListing(listing),
+                onFavorite: () => onFavorite(listing.id),
+                onShare: () => onShare(listing),
+              );
+            },
+          ),
+        );
+        final shopIndex = start ~/ itemsPerGroup;
+        if (shopIndex < shops.length) {
+          groups.add(const SizedBox(height: 12));
+          groups.add(
+            _InterleavedStoreCard(
+              shop: shops[shopIndex],
+              onTap: () => onOpenStore(shops[shopIndex]),
+            ),
+          );
+          groups.add(const SizedBox(height: 12));
+        }
+      }
+      return Column(children: groups);
+    },
+  );
+}
+
+class _InterleavedStoreCard extends StatelessWidget {
+  const _InterleavedStoreCard({required this.shop, required this.onTap});
+
+  final VendorShop shop;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Material(
+      color: theme.colorScheme.surface,
+      borderRadius: BorderRadius.circular(12),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: onTap,
+        child: Padding(
+          padding: const EdgeInsets.all(14),
+          child: Row(
+            children: [
+              CircleAvatar(
+                radius: 26,
+                backgroundColor: const Color(0xFFFFECDD),
+                child: Icon(Icons.storefront_rounded, color: _navy, size: 26),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        Flexible(
+                          child: Text(
+                            shop.name,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: theme.textTheme.titleMedium?.copyWith(
+                              fontWeight: FontWeight.w900,
+                            ),
+                          ),
+                        ),
+                        if (shop.isVerified) ...[
+                          const SizedBox(width: 5),
+                          const Icon(Icons.verified_rounded, color: _teal, size: 16),
+                        ],
+                      ],
+                    ),
+                    const SizedBox(height: 3),
+                    Text(
+                      shop.ratingCount == 0
+                          ? 'New store'
+                          : '${shop.ratingAvg.toStringAsFixed(1)} · ${shop.ratingCount} reviews',
+                      style: theme.textTheme.bodySmall,
+                    ),
+                  ],
+                ),
+              ),
+              const Icon(Icons.chevron_right_rounded),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
 }
 
 class _ListingCard extends StatefulWidget {
@@ -5846,6 +6055,19 @@ class _ListingCardState extends State<_ListingCard> {
                     ],
                   ),
                   const SizedBox(height: 6),
+                  Row(
+                    children: [
+                      const Icon(Icons.star_rounded, size: 13, color: Color(0xFFE3A008)),
+                      const SizedBox(width: 3),
+                      Text(
+                        listing.ratingCount == 0
+                            ? 'New'
+                            : '${listing.ratingAvg.toStringAsFixed(1)} (${listing.ratingCount})',
+                        style: theme.textTheme.bodySmall,
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 3),
                   Text(
                     listing.priceLabel,
                     style: const TextStyle(
@@ -7690,6 +7912,10 @@ class _NotificationInboxState extends State<_NotificationInbox> {
           'id,kind,title,body,read_at,created_at,data,listing_id,deal_id,conversation_id',
         )
         .eq('recipient_id', userId)
+        .neq('kind', 'new_message')
+        .neq('kind', 'order_accepted')
+        .neq('kind', 'order_rejected')
+        .neq('kind', 'purchase_request')
         .order('created_at', ascending: false)
         .limit(50);
   }
@@ -8018,9 +8244,45 @@ class _ChatPageState extends State<_ChatPage> {
 
   String get _myId => widget.client.auth.currentUser?.id ?? '';
 
+  String get _messageCacheKey =>
+      '${OfflineCacheKeys.chatMessages}:${widget.conversationId}';
+
+  Future<void> _flushPendingMessages() async {
+    final rows = OfflineCache.readList(OfflineCacheKeys.pendingMessages);
+    if (rows == null) return;
+    for (final entry in rows) {
+      if (entry is! Map) continue;
+      final row = entry.cast<String, dynamic>();
+      if (row['conversation_id'] != widget.conversationId) continue;
+      try {
+        await widget.client.from('messages').insert({
+          'conversation_id': row['conversation_id'],
+          'sender_id': row['sender_id'],
+          'body': row['body'],
+        });
+        final remaining = (OfflineCache.readList(OfflineCacheKeys.pendingMessages)
+                ?? const <dynamic>[])
+            .where((item) => item is Map && item['id'] != row['id'])
+            .toList(growable: false);
+        await OfflineCache.clearList(OfflineCacheKeys.pendingMessages);
+        for (final item in remaining) {
+          if (item is Map) {
+            await OfflineCache.queueJson(
+              OfflineCacheKeys.pendingMessages,
+              item.cast<String, dynamic>(),
+            );
+          }
+        }
+      } catch (_) {
+        return;
+      }
+    }
+  }
+
   @override
   void initState() {
     super.initState();
+    unawaited(_flushPendingMessages());
     _messageStream = widget.client
         .from('messages')
         .stream(primaryKey: ['id'])
@@ -8102,16 +8364,58 @@ class _ChatPageState extends State<_ChatPage> {
         'sender_id': _myId,
         'body': body,
       });
+      await OfflineCache.queueJson(_messageCacheKey, {
+        'id': DateTime.now().microsecondsSinceEpoch.toString(),
+        'conversation_id': widget.conversationId,
+        'sender_id': _myId,
+        'body': body,
+        'created_at': DateTime.now().toUtc().toIso8601String(),
+      });
       _messageController.clear();
       _scrollToBottom();
+    } on PostgrestException catch (error) {
+      await OfflineCache.queueJson(OfflineCacheKeys.pendingMessages, {
+        'id': DateTime.now().microsecondsSinceEpoch.toString(),
+        'conversation_id': widget.conversationId,
+        'sender_id': _myId,
+        'body': body,
+      });
+      if (mounted) {
+        showCampyToast(context, '${error.message} Saved for retry.', isError: true);
+      }
+    } catch (_) {
+      await OfflineCache.queueJson(OfflineCacheKeys.pendingMessages, {
+        'id': DateTime.now().microsecondsSinceEpoch.toString(),
+        'conversation_id': widget.conversationId,
+        'sender_id': _myId,
+        'body': body,
+      });
+      if (mounted) {
+        showCampyToast(context, 'Offline: saved for retry.', isError: true);
+      }
+    } finally {
+      if (mounted) setState(() => _sending = false);
+    }
+  }
+
+  Future<void> _respondToOrder(String dealId, bool accept) async {
+    try {
+      await widget.client.rpc(
+        'respond_to_purchase_request',
+        params: {'p_deal_id': dealId, 'p_accept': accept},
+      );
+      if (mounted) {
+        showCampyToast(
+          context,
+          accept ? 'Order approved.' : 'Order declined.',
+        );
+      }
     } on PostgrestException catch (error) {
       if (mounted) showCampyToast(context, error.message, isError: true);
     } catch (_) {
       if (mounted) {
-        showCampyToast(context, 'Could not send. Check your connection.');
+        showCampyToast(context, 'Could not update the order.', isError: true);
       }
-    } finally {
-      if (mounted) setState(() => _sending = false);
     }
   }
 
@@ -8195,12 +8499,20 @@ class _ChatPageState extends State<_ChatPage> {
             child: StreamBuilder<List<Map<String, dynamic>>>(
               stream: _messageStream,
               builder: (context, snapshot) {
-                if (snapshot.hasError) {
-                  return const Center(
-                    child: Text('Messages are unavailable.'),
-                  );
+                var live = [...(snapshot.data ?? const [])];
+                if (live.isNotEmpty) {
+                  unawaited(OfflineCache.put(_messageCacheKey, live));
                 }
-                final messages = [...(snapshot.data ?? const [])]
+                if (snapshot.hasError || live.isEmpty) {
+                  final cached = OfflineCache.readList(_messageCacheKey);
+                  if (cached != null && cached.isNotEmpty) {
+                    live = [
+                      for (final entry in cached)
+                        if (entry is Map) entry.cast<String, dynamic>(),
+                    ];
+                  }
+                }
+                final messages = [...live]
                   ..sort(
                     (a, b) => _chatTime(
                       a['created_at'],
@@ -8236,6 +8548,9 @@ class _ChatPageState extends State<_ChatPage> {
                       imageUrl: _imageUrl(message['image_path']),
                       showTail: startsGroup,
                       endsGroup: endsGroup,
+                      kind: message['kind']?.toString() ?? 'text',
+                      dealId: message['deal_id']?.toString(),
+                      onRespond: _respondToOrder,
                     );
                   },
                 );
@@ -8344,6 +8659,9 @@ class _ChatBubble extends StatelessWidget {
     required this.showTail,
     required this.endsGroup,
     this.imageUrl,
+    this.kind = 'text',
+    this.dealId,
+    this.onRespond,
   });
 
   final bool own;
@@ -8351,6 +8669,9 @@ class _ChatBubble extends StatelessWidget {
   final bool showTail;
   final bool endsGroup;
   final String? imageUrl;
+  final String kind;
+  final String? dealId;
+  final Future<void> Function(String dealId, bool accept)? onRespond;
 
   @override
   Widget build(BuildContext context) {
@@ -8398,6 +8719,24 @@ class _ChatBubble extends StatelessWidget {
                   ],
                   if (hasText)
                     Text(text, style: theme.textTheme.bodyLarge),
+                  if (kind == 'order_request' && !own && dealId != null) ...[
+                    const SizedBox(height: 10),
+                    Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        FilledButton.tonalIcon(
+                          onPressed: () => onRespond?.call(dealId!, true),
+                          icon: const Icon(Icons.check_rounded, size: 18),
+                          label: const Text('Approve'),
+                        ),
+                        const SizedBox(width: 6),
+                        OutlinedButton(
+                          onPressed: () => onRespond?.call(dealId!, false),
+                          child: const Text('Decline'),
+                        ),
+                      ],
+                    ),
+                  ],
                 ],
               ),
             ),
@@ -10086,7 +10425,7 @@ class _AccountSettingsPage extends StatefulWidget {
   final Map<String, int> unreadByAccount;
   final int currentUnread;
   final Future<List<Map<String, dynamic>>> Function() loadAccounts;
-  final Future<void> Function(String email) onSwitchAccount;
+  final Future<void> Function(String accountId, String email) onSwitchAccount;
   final VoidCallback onAddAccount;
   final Future<void>? Function() onSignOut;
 
@@ -10197,6 +10536,7 @@ class _AccountSettingsPageState extends State<_AccountSettingsPage> {
                       email: (account['email'] as String?) ?? '',
                       unread: _unreadFor(account['id'] as String),
                       onTap: () => widget.onSwitchAccount(
+                        (account['id'] as String?) ?? '',
                         (account['email'] as String?) ?? '',
                       ),
                     ),

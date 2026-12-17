@@ -60,6 +60,7 @@ dependencies:
   # 4.4+. pdf 3.12 still caps archive below 4.1, so stay on the last image
   # release that compiles with that archive.
   image: 4.10.2
+  flutter_secure_storage: ^10.3.4
 
 dev_dependencies:
   flutter_test:

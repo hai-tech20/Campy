@@ -254,6 +254,80 @@ class _BusinessHubState extends State<BusinessHub> {
     }
   }
 
+  Future<void> _deleteShop() async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('Delete shop?'),
+        content: const Text(
+          'This removes your vendor storefront. Your account and listings remain available.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext, false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(dialogContext, true),
+            style: FilledButton.styleFrom(
+              backgroundColor: Theme.of(dialogContext).colorScheme.error,
+            ),
+            child: const Text('Delete'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true) return;
+    setState(() => _busy = true);
+    try {
+      await _vendor.deleteShop();
+      if (!mounted) return;
+      _showMessage('Shop deleted.');
+      await _reload();
+    } catch (error) {
+      if (!mounted) return;
+      _showMessage('Could not delete the shop: $error');
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _deleteProduct(VendorProduct product) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('Delete product?'),
+        content: Text('Remove ${product.title} from the marketplace?'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext, false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(dialogContext, true),
+            style: FilledButton.styleFrom(
+              backgroundColor: Theme.of(dialogContext).colorScheme.error,
+            ),
+            child: const Text('Delete'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true) return;
+    setState(() => _busyProductId = product.id);
+    try {
+      await _vendor.deleteListing(product.id);
+      if (!mounted) return;
+      _showMessage('Product deleted.');
+      await _reload();
+    } catch (error) {
+      if (!mounted) return;
+      _showMessage('Could not delete the product: $error');
+    } finally {
+      if (mounted) setState(() => _busyProductId = null);
+    }
+  }
+
   Future<void> _requestVerification() async {
     try {
       await _vendor.submitVerification();
@@ -569,6 +643,13 @@ class _BusinessHubState extends State<BusinessHub> {
                     expand: false,
                     onPressed: _requestVerification,
                   ),
+                CampyLoadingButton(
+                  label: 'Delete store',
+                  icon: Icons.delete_outline_rounded,
+                  filled: false,
+                  expand: false,
+                  onPressed: _deleteShop,
+                ),
               ],
             ),
           ],
@@ -658,17 +739,31 @@ class _BusinessHubState extends State<BusinessHub> {
               ],
             ),
           ),
-          TextButton(
-            onPressed: _busyProductId == product.id
-                ? null
-                : () => _boostProduct(product),
-            child: _busyProductId == product.id
-                ? const SizedBox(
-                    width: 18,
-                    height: 18,
-                    child: CircularProgressIndicator(strokeWidth: 2),
-                  )
-                : const Text('Boost 3 days'),
+          Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              TextButton(
+                onPressed: _busyProductId == product.id
+                    ? null
+                    : () => _boostProduct(product),
+                child: _busyProductId == product.id
+                    ? const SizedBox(
+                        width: 18,
+                        height: 18,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      )
+                    : const Text('Boost 3 days'),
+              ),
+              TextButton(
+                onPressed: _busyProductId == product.id
+                    ? null
+                    : () => _deleteProduct(product),
+                style: TextButton.styleFrom(
+                  foregroundColor: Theme.of(context).colorScheme.error,
+                ),
+                child: const Text('Delete'),
+              ),
+            ],
           ),
         ],
       ),

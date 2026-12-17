@@ -1,7 +1,6 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
-import 'package:shared_preferences/shared_preferences.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../services/ads_service.dart';
@@ -13,7 +12,8 @@ const _orange = Color(0xFFF36B21);
 const _navy = Color(0xFF172746);
 const _teal = Color(0xFF2E8E86);
 
-const _prefsKey = 'campy_promo_popup_last';
+bool _promoPopupShownThisProcess = false;
+int _promoPopupIndex = 0;
 
 /// A small, always-visible transparency label. Every ad shown to a member must
 /// carry this.
@@ -115,7 +115,7 @@ class _HomeBannerCarouselState extends State<HomeBannerCarousel> {
     final ads = await AdsService(client: widget.client).activeAds(
       'banner',
       universityId: widget.universityId,
-      limit: 5,
+      limit: 4,
     );
     if (!mounted) return;
     setState(() => _ads = ads);
@@ -314,7 +314,7 @@ class _HomeSpotlightState extends State<HomeSpotlight> {
     final ads = await AdsService(client: widget.client).activeAds(
       'spotlight',
       universityId: widget.universityId,
-      limit: 5,
+      limit: 4,
     );
     if (!mounted) return;
     setState(() => _ads = ads);
@@ -561,19 +561,18 @@ Future<void> maybeShowPromoPopup(
   required void Function(ActiveAd ad) onOpen,
 }) async {
   try {
-    final prefs = await SharedPreferences.getInstance();
-    final today = _todayKey();
-    if (prefs.getString(_prefsKey) == today) return;
+    if (_promoPopupShownThisProcess) return;
 
     final ads = await AdsService(client: client).activeAds(
       'popup',
       universityId: universityId,
-      limit: 1,
+      limit: 4,
     );
     if (ads.isEmpty || !context.mounted) return;
 
-    final ad = ads.first;
-    await prefs.setString(_prefsKey, today);
+    final ad = ads[_promoPopupIndex % ads.length];
+    _promoPopupIndex = (_promoPopupIndex + 1) % 4;
+    _promoPopupShownThisProcess = true;
     await AdsService(client: client).recordEvent(ad.campaignId, 'impression');
     if (!context.mounted) return;
 
@@ -585,13 +584,6 @@ Future<void> maybeShowPromoPopup(
   } catch (_) {
     // A promo must never block the app; swallow every failure.
   }
-}
-
-String _todayKey() {
-  final now = DateTime.now();
-  final month = now.month.toString().padLeft(2, '0');
-  final day = now.day.toString().padLeft(2, '0');
-  return '${now.year}-$month-$day';
 }
 
 class _PromoDialog extends StatelessWidget {

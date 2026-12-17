@@ -132,3 +132,33 @@ download.
 Generated assets are consumed by `UniversityLogo`, which uses a stable
 monogram/icon fallback when an image is unavailable or fails to load. Re-run
 `flutter pub get` after changing the catalog or assets.
+
+## Native push notifications
+
+Native push delivery requires Firebase outside source control:
+
+- Add `android/app/google-services.json`.
+- Add `ios/Runner/GoogleService-Info.plist` and enable Push Notifications and Background Modes.
+- Configure Supabase Edge secret `FCM_SERVICE_ACCOUNT` with the Firebase service-account JSON.
+- Deploy `supabase/functions/push-notify` and run `supabase/push_webhook_migration.sql`.
+- Do not commit Firebase config or service-account files.
+
+The app already requests permission, registers FCM tokens after sign-in,
+subscribes to Campy release alerts, displays foreground notifications, and
+routes notification taps to listings, chats, Wanted posts, or profiles.
+
+## Ssentezo wallet payments
+
+Ssentezo credentials must be Supabase Edge secrets:
+
+- `SSENTEZO_API_USER`
+- `SSENTEZO_API_KEY`
+
+Do not put these values in Flutter or source control. Do not use the supplied
+signing secret as a replacement for the API key. The public API uses HTTP Basic
+authentication and no callback signature is documented. Every callback must call
+the status endpoint and only then update a wallet or order.
+
+Deploy `supabase/functions/ssentezo-gateway`. Test in a SANDBOX merchant account
+first, then switch to LIVE only after callback URLs and status verification are
+working. The base URL is `https://wallet.ssentezo.com/api`.

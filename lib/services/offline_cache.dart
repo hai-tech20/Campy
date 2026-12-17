@@ -107,6 +107,23 @@ class OfflineCache {
     }
   }
 
+  /// Appends a small pending-write queue item and keeps history bounded.
+  static Future<void> queueJson(String key, Map<String, dynamic> value) async {
+    try {
+      final existing = readList(key) ?? const <dynamic>[];
+      final items = [...existing.cast<Map<String, dynamic>>(), value];
+      final recent = items.length > 100
+          ? items.skip(items.length - 100).toList(growable: false)
+          : items;
+      await put(key, recent);
+    } catch (_) {
+      // Queuing is best-effort and must never block chat.
+    }
+  }
+
+  /// Clears the pending queue after it is successfully flushed.
+  static Future<void> clearList(String key) async => remove(key);
+
   /// Removes every Campy cache entry (keys starting with `campy_cache_`)
   /// without touching unrelated preferences.
   static Future<void> clear() async {
@@ -148,6 +165,9 @@ class OfflineCacheKeys {
   static const String listings = 'campy_cache_listings';
   static const String wantedPosts = 'campy_cache_wanted_posts';
   static const String chatThreads = 'campy_cache_chat_threads';
+  static const String chatMessages = 'campy_cache_chat_messages';
+  static const String pendingMessages = 'campy_cache_pending_messages';
+  static const String notifications = 'campy_cache_notifications';
   static const String tickets = 'campy_cache_tickets';
   static const String upcomingEvents = 'campy_cache_upcoming_events';
 }

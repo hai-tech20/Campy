@@ -60,6 +60,7 @@ campy-signing-password.txt
 # Firebase Android config, and service-account.json is the Admin SDK private
 # key that can send pushes as the Campy project.
 android/app/google-services.json
+ios/Runner/GoogleService-Info.plist
 service-account.json
 
 # Local pub cache used while building in restricted sandboxes.

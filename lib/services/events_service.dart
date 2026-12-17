@@ -414,8 +414,7 @@ abstract class PaymentGateway {
   Future<PaymentResult> charge(PaymentRequest request);
 }
 
-/// Placeholder gateway used until a real provider is wired in. It approves
-/// every charge so the ticket flow is fully testable today.
+/// Placeholder gateway used only when no real provider is configured.
 class PlaceholderPaymentGateway implements PaymentGateway {
   const PlaceholderPaymentGateway();
 
@@ -427,8 +426,68 @@ class PlaceholderPaymentGateway implements PaymentGateway {
   }
 }
 
-/// The single gateway the app charges through. Replace this line with the real
-/// provider (e.g. `campyPaymentGateway = FlutterwaveGateway(apiKey: ...)`).
+/// Server-backed Ssentezo gateway. Credentials stay in Supabase Edge secrets.
+class SsentezoGateway implements PaymentGateway {
+  const SsentezoGateway(this.client);
+
+  final SupabaseClient client;
+
+  @override
+  Future<PaymentResult> charge(PaymentRequest request) async {
+    final isWithdrawal = request.description.toLowerCase().contains('withdraw');
+    try {
+      final response = await client.functions.invoke(
+        'ssentezo-gateway',
+        body: {
+          'action': isWithdrawal ? 'withdraw' : 'deposit',
+          'externalReference': request.reference,
+          'amount': request.amountUgx,
+          'msisdn': request.phone,
+          'name': request.name,
+          'reason': request.description,
+        },
+      );
+      final payload = response.data;
+      if (payload is! Map) {
+        return const PaymentResult(success: false, message: 'Ssentezo returned no response');
+      }
+      final result = payload['result'];
+      if (result is! Map) {
+        return const PaymentResult(success: false, message: 'Ssentezo returned no transaction');
+      }
+      final data = result['data'];
+      final reference = data is Map
+          ? data['externalReference']?.toString()
+          : null;
+      final status = data is Map
+          ? data['transactionStatus']?.toString()
+          : null;
+      if (status == 'SUCCEEDED') {
+        return PaymentResult(success: true, providerReference: reference);
+      }
+      if (status == 'PENDING') {
+        return const PaymentResult(
+          success: false,
+          message: 'Payment is pending approval. Check status before retrying.',
+        );
+      }
+      final error = result['error'];
+      final message = error is Map
+          ? error['message']?.toString()
+          : 'Ssentezo payment failed';
+      return PaymentResult(success: false, message: message);
+    } on FunctionException catch (error) {
+      return PaymentResult(success: false, message: error.reasonPhrase);
+    } catch (_) {
+      return const PaymentResult(
+        success: false,
+        message: 'Could not connect to Ssentezo. Please try again.',
+      );
+    }
+  }
+}
+
+/// The single gateway the app charges through.
 PaymentGateway campyPaymentGateway = const PlaceholderPaymentGateway();
 
 // ---------------------------------------------------------------------------

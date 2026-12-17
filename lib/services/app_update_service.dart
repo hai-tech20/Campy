@@ -51,7 +51,8 @@ Future<AppUpdateInfo?> checkForAppUpdate() async {
       currentVersion: info.version,
       currentBuildNumber: currentBuildNumber,
     );
-  } catch (_) {
+  } catch (error) {
+    debugPrint('Campy update check failed: $error');
     // Network errors, missing manifest, or a malformed payload are all
     // non-fatal: the update prompt simply doesn't show.
     return null;
