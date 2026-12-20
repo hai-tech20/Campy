@@ -169,29 +169,35 @@ class WalletService {
     return [for (final row in rows) WalletTransaction.fromRow(row)];
   }
 
-  /// Asks Ssentezo for the latest status of each reserved withdrawal.
-  Future<void> reconcilePendingWithdrawals() async {
-    final result = await client.rpc('wallet_pending_withdrawals');
-    if (result is! List) {
-      throw const FormatException('Could not read pending withdrawals.');
-    }
-
-    for (final item in result) {
-      if (item is! Map || item['external_reference'] is! String) {
-        throw const FormatException('Pending withdrawal data is invalid.');
+  /// Asks Ssentezo for the latest status of each reserved wallet payment.
+  Future<void> reconcilePendingPayments() async {
+    for (final rpc in [
+      'wallet_pending_withdrawals',
+      'wallet_pending_deposits',
+    ]) {
+      final result = await client.rpc(rpc);
+      if (result is! List) {
+        throw FormatException('Could not read pending payments ($rpc).');
       }
-      try {
-        await client.functions.invoke(
-          'ssentezo-gateway',
-          body: {
-            'action': 'status',
-            'externalReference': item['external_reference'],
-          },
-        );
-      } on FunctionException catch (error) {
-        debugPrint(
-          'Could not reconcile a pending withdrawal (HTTP ${error.status}).',
-        );
+
+      for (final item in result) {
+        if (item is! Map || item['external_reference'] is! String) {
+          throw const FormatException('Pending payment data is invalid.');
+        }
+        try {
+          await client.functions.invoke(
+            'ssentezo-gateway',
+            body: {
+              'action': 'status',
+              'externalReference': item['external_reference'],
+            },
+          );
+        } on FunctionException catch (error) {
+          debugPrint(
+            'Could not reconcile a pending wallet payment '
+            '(HTTP ${error.status}).',
+          );
+        }
       }
     }
   }
@@ -230,32 +236,44 @@ class WalletService {
     required int amountUgx,
     required String phone,
     required String network,
-    String reference = '',
   }) async {
+    final reservation = await client.rpc(
+      'wallet_begin_deposit',
+      params: {'p_amount': amountUgx, 'p_phone': phone, 'p_network': network},
+    );
+    if (reservation is! Map) {
+      throw const FormatException('Could not prepare your deposit.');
+    }
+    final request = Map<String, dynamic>.from(reservation);
+    final operationId = request['id']?.toString();
+    final reference = request['external_reference']?.toString();
+    if (operationId == null || reference == null) {
+      throw const FormatException('Could not prepare your deposit.');
+    }
+
     final payment = await campyPaymentGateway.charge(
       PaymentRequest(
         amountUgx: amountUgx,
         phone: phone,
         name: '',
-        reference: reference.isEmpty ? 'DEPOSIT-$phone' : reference,
+        reference: reference,
+        operationId: operationId,
         description: 'Campy wallet deposit',
       ),
     );
+    if (payment.pending) {
+      throw PaymentPendingException(
+        payment.message ??
+            'Your deposit is processing. Check its status before retrying.',
+        reference: payment.providerReference ?? reference,
+      );
+    }
     if (!payment.success) {
       throw PaymentDeclinedException(
         payment.message ?? 'The deposit was not completed.',
       );
     }
-    final result = await client.rpc(
-      'wallet_deposit',
-      params: {
-        'p_amount': amountUgx,
-        'p_phone': phone,
-        'p_network': network,
-        'p_ref': payment.providerReference ?? reference,
-      },
-    );
-    return (result as num).round();
+    return (await account()).balanceUgx;
   }
 
   /// Sends money from the wallet to mobile money and returns the new balance.
@@ -265,6 +283,7 @@ class WalletService {
     required String network,
     required String pin,
   }) async {
+    await client.rpc('wallet_release_unsubmitted_withdrawal');
     final reservation = await client.rpc(
       'wallet_begin_withdrawal',
       params: {

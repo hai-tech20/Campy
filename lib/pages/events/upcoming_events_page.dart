@@ -7,6 +7,7 @@ import '../../services/event_offline_cache.dart';
 import '../../services/events_service.dart';
 import '../../widgets/cached_image.dart';
 import '../../widgets/event_ticket_card.dart';
+import 'event_advertising_page.dart';
 import 'event_form_page.dart';
 import 'event_scanner_page.dart';
 import 'event_ticket_page.dart';
@@ -389,7 +390,7 @@ class _HostUpcomingEventsPageState extends State<HostUpcomingEventsPage> {
           IconButton(
             tooltip: 'Scan a ticket',
             onPressed: _openScanner,
-            icon: const Icon(Icons.qr_code_scanner_rounded),
+            icon: const Icon(Icons.qr_code_scanner_rounded, size: 29),
           ),
           const SizedBox(width: 6),
         ],
@@ -398,7 +399,7 @@ class _HostUpcomingEventsPageState extends State<HostUpcomingEventsPage> {
         onPressed: _openScanner,
         backgroundColor: _orange,
         foregroundColor: Colors.white,
-        icon: const Icon(Icons.qr_code_scanner_rounded),
+        icon: const Icon(Icons.qr_code_scanner_rounded, size: 29),
         label: const Text('Scan ticket'),
       ),
       body: RefreshIndicator(
@@ -490,6 +491,16 @@ class _HostUpcomingEventsPageState extends State<HostUpcomingEventsPage> {
               title: const Text('Scan tickets'),
               onTap: () => Navigator.pop(context, 'scan'),
             ),
+            ListTile(
+              leading: const Icon(Icons.campaign_outlined),
+              title: const Text('Advertise event'),
+              onTap: () => Navigator.pop(context, 'advertise'),
+            ),
+            ListTile(
+              leading: const Icon(Icons.trending_up_rounded),
+              title: const Text('Promote event'),
+              onTap: () => Navigator.pop(context, 'promote'),
+            ),
             const SizedBox(height: 8),
           ],
         ),
@@ -502,6 +513,16 @@ class _HostUpcomingEventsPageState extends State<HostUpcomingEventsPage> {
       final updated = await Navigator.of(context).push<bool>(
         MaterialPageRoute<bool>(
           builder: (_) => EventFormPage(client: widget.client, event: event),
+        ),
+      );
+      if (updated == true && mounted) {
+        setState(() => _data = _load());
+      }
+    } else if (action == 'advertise' || action == 'promote') {
+      final updated = await Navigator.of(context).push<bool>(
+        MaterialPageRoute<bool>(
+          builder: (_) =>
+              EventAdvertisingPage(client: widget.client, event: event),
         ),
       );
       if (updated == true && mounted) {
@@ -711,12 +732,11 @@ class _HostEventTile extends StatelessWidget {
                   const SizedBox(height: 8),
                   TextButton.icon(
                     onPressed: onScan,
-                    icon: const Icon(Icons.qr_code_scanner_rounded, size: 16),
+                    icon: const Icon(Icons.qr_code_scanner_rounded, size: 24),
                     label: const Text('Scan'),
                     style: TextButton.styleFrom(
-                      padding: const EdgeInsets.symmetric(horizontal: 8),
-                      minimumSize: const Size(0, 32),
-                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                      padding: const EdgeInsets.symmetric(horizontal: 10),
+                      minimumSize: const Size(44, 44),
                       foregroundColor: _teal,
                     ),
                   ),

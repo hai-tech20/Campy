@@ -28,6 +28,9 @@ class _InteractiveTextState extends State<InteractiveText> {
     r'(?:https?://|www\.|mailto:|tel:)[^\s<>]+|(?:[A-Za-z0-9-]+\.)+[A-Za-z]{2,}(?:/[^\s<>]*)?',
     caseSensitive: false,
   );
+  static final _emailPattern = RegExp(
+    r'(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}(?![A-Za-z0-9_-])',
+  );
   static final _mentionPattern = RegExp(
     r'(?<![A-Za-z0-9._@])@([A-Za-z0-9][A-Za-z0-9._]{1,22}[A-Za-z0-9])',
   );
@@ -59,8 +62,9 @@ class _InteractiveTextState extends State<InteractiveText> {
     var cursor = 0;
     while (cursor < widget.text.length) {
       final url = _firstMatch(_urlPattern, cursor);
+      final email = _firstMatch(_emailPattern, cursor);
       final mention = _firstMatch(_mentionPattern, cursor);
-      final match = _earlier(url, mention);
+      final match = _earlier(_earlier(url, email), mention);
       if (match == null) {
         spans.add(TextSpan(text: widget.text.substring(cursor)));
         break;
@@ -70,7 +74,7 @@ class _InteractiveTextState extends State<InteractiveText> {
         spans.add(TextSpan(text: widget.text.substring(cursor, match.start)));
       }
 
-      if (identical(match, url)) {
+      if (identical(match, url) || identical(match, email)) {
         var link = match.group(0)!;
         while (link.isNotEmpty && '.,!?;:)]}'.contains(link[link.length - 1])) {
           link = link.substring(0, link.length - 1);
@@ -89,7 +93,11 @@ class _InteractiveTextState extends State<InteractiveText> {
               decoration: TextDecoration.underline,
               decorationColor: const Color(0xFF1687E8),
             ),
-            recognizer: _recognizer(() => widget.onOpenLink?.call(link)),
+            recognizer: _recognizer(
+              () => widget.onOpenLink?.call(
+                identical(match, email) ? 'mailto:$link' : link,
+              ),
+            ),
           ),
         );
         if (displayEnd < match.end) {

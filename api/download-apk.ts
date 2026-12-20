@@ -32,13 +32,17 @@ export default async function handler(request: Request) {
     }
 
     // Forward the APK bytes, but force a file download with a friendly name.
+    const headers: Record<string, string> = {
+      'Content-Type': 'application/vnd.android.package-archive',
+      'Content-Disposition': 'attachment; filename="campy.apk"',
+      'Cache-Control': 'no-cache, no-store, must-revalidate',
+    };
+    const contentLength = upstream.headers.get('content-length');
+    if (contentLength != null) headers['Content-Length'] = contentLength;
+
     return new Response(upstream.body, {
       status: upstream.status,
-      headers: {
-        'Content-Type': 'application/vnd.android.package-archive',
-        'Content-Disposition': 'attachment; filename="campy.apk"',
-        'Cache-Control': 'no-cache, no-store, must-revalidate',
-      },
+      headers,
     });
   } catch {
     return new Response('Could not reach the build server. Please try again.', {

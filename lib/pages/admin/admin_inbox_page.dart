@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
+import '../../services/user_facing_errors.dart';
 import '../../services/vendor_service.dart';
 import '../../widgets/cached_image.dart';
 
@@ -90,10 +91,8 @@ class _AdminInboxPageState extends State<AdminInboxPage> {
         title: 'Message $name',
         hint: 'Write a message to $name…',
         controller: controller,
-        onSubmit: (body) => _vendor.adminMessageMember(
-          recipientId: id,
-          body: body,
-        ),
+        onSubmit: (body) =>
+            _vendor.adminMessageMember(recipientId: id, body: body),
       ),
     );
     controller.dispose();
@@ -114,11 +113,7 @@ class _AdminInboxPageState extends State<AdminInboxPage> {
         onBroadcast: (title, body, audience) async {
           final result = await widget.client.rpc(
             'admin_broadcast',
-            params: {
-              'p_title': title,
-              'p_body': body,
-              'p_audience': audience,
-            },
+            params: {'p_title': title, 'p_body': body, 'p_audience': audience},
           );
           return (result as num?)?.toInt() ?? 0;
         },
@@ -306,7 +301,10 @@ class _ComposeSheetState extends State<_ComposeSheet> {
       if (mounted) {
         setState(() {
           _sending = false;
-          _error = '$error';
+          _error = userFacingError(
+            error,
+            fallback: 'Could not send the message. Please try again.',
+          );
         });
       }
     }
@@ -418,7 +416,10 @@ class _BroadcastSheetState extends State<_BroadcastSheet> {
       if (mounted) {
         setState(() {
           _sending = false;
-          _error = '$error';
+          _error = userFacingError(
+            error,
+            fallback: 'Could not send the announcement. Please try again.',
+          );
         });
       }
     }

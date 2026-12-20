@@ -30,9 +30,12 @@ class HomeEventsRail extends StatefulWidget {
 class _HomeEventsRailState extends State<HomeEventsRail> {
   late final Future<List<CampyEvent>> _events = _load();
 
-  Future<List<CampyEvent>> _load() => EventsService(
-    client: widget.client,
-  ).upcomingEvents(universityId: widget.universityId, limit: 10);
+  Future<List<CampyEvent>> _load() =>
+      EventsService(client: widget.client).upcomingEvents(
+        universityId: widget.universityId,
+        limit: 10,
+        rankByRating: true,
+      );
 
   @override
   Widget build(BuildContext context) {
@@ -47,19 +50,23 @@ class _HomeEventsRailState extends State<HomeEventsRail> {
             Row(
               children: [
                 Text(
-                  'Events near you',
+                  'Discover campus events',
                   style: Theme.of(context).textTheme.titleMedium?.copyWith(
                     fontWeight: FontWeight.w900,
                     color: _navy,
                   ),
                 ),
                 const Spacer(),
-                const Icon(Icons.local_activity_rounded, color: _orange, size: 20),
+                const Icon(
+                  Icons.local_activity_rounded,
+                  color: _orange,
+                  size: 20,
+                ),
               ],
             ),
             const SizedBox(height: 10),
             SizedBox(
-              height: 196,
+              height: 210,
               child: ListView.separated(
                 scrollDirection: Axis.horizontal,
                 clipBehavior: Clip.none,
@@ -68,7 +75,7 @@ class _HomeEventsRailState extends State<HomeEventsRail> {
                 itemBuilder: (context, index) => _EventPosterCard(
                   client: widget.client,
                   event: events[index],
-                onSignInRequired: widget.onSignInRequired,
+                  onSignInRequired: widget.onSignInRequired,
                 ),
               ),
             ),
@@ -104,7 +111,7 @@ class _EventPosterCard extends StatelessWidget {
         ),
       ),
       child: Container(
-        width: 240,
+        width: 252,
         clipBehavior: Clip.antiAlias,
         decoration: BoxDecoration(
           borderRadius: BorderRadius.circular(18),
@@ -172,13 +179,48 @@ class _EventPosterCard extends StatelessWidget {
                       fontSize: 11.5,
                     ),
                   ),
+                  const SizedBox(height: 7),
+                  Row(
+                    children: [
+                      const Icon(
+                        Icons.star_rounded,
+                        color: Color(0xFFFFC857),
+                        size: 16,
+                      ),
+                      const SizedBox(width: 3),
+                      Text(
+                        event.ratingCount == 0
+                            ? 'New'
+                            : '${event.ratingAvg.toStringAsFixed(1)} · ${event.ratingCount}',
+                        style: const TextStyle(
+                          color: Colors.white,
+                          fontWeight: FontWeight.w800,
+                          fontSize: 11,
+                        ),
+                      ),
+                      const Spacer(),
+                      Flexible(
+                        child: Text(
+                          formatUgx(event.ticketPriceUgx),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          textAlign: TextAlign.right,
+                          style: const TextStyle(
+                            color: _orange,
+                            fontWeight: FontWeight.w900,
+                            fontSize: 12,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
                   const SizedBox(height: 4),
-                  Text(
-                    '${formatUgx(event.ticketPriceUgx)} · Tap for tickets',
-                    style: const TextStyle(
-                      color: _orange,
-                      fontWeight: FontWeight.w800,
-                      fontSize: 12,
+                  const Text(
+                    'Tap to explore · Buy tickets',
+                    style: TextStyle(
+                      color: Colors.white70,
+                      fontWeight: FontWeight.w700,
+                      fontSize: 10.5,
                     ),
                   ),
                 ],

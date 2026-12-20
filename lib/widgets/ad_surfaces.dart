@@ -75,10 +75,10 @@ class _SponsoredPill extends StatelessWidget {
         color: onDark ? Colors.black.withValues(alpha: 0.55) : _orange,
         borderRadius: BorderRadius.circular(20),
       ),
-      child: const Text(
+      child: Text(
         'Sponsored',
         style: TextStyle(
-          color: Colors.white,
+          color: onDark ? Colors.white : _navy,
           fontSize: 10,
           fontWeight: FontWeight.w700,
           letterSpacing: 0.2,
@@ -643,7 +643,10 @@ class _PromoDialog extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final hasImage = ad.imagePath != null && ad.imagePath!.isNotEmpty;
+    final colors = Theme.of(context).colorScheme;
     return Dialog(
+      backgroundColor: colors.surface,
+      surfaceTintColor: Colors.transparent,
       clipBehavior: Clip.antiAlias,
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
       child: ConstrainedBox(
@@ -664,17 +667,16 @@ class _PromoDialog extends StatelessWidget {
                   Text(
                     ad.title,
                     style: const TextStyle(
-                      color: _navy,
                       fontWeight: FontWeight.w900,
                       fontSize: 17,
-                    ),
+                    ).copyWith(color: colors.onSurface),
                   ),
                   if (ad.body.isNotEmpty) ...[
                     const SizedBox(height: 6),
                     Text(
                       ad.body,
                       style: TextStyle(
-                        color: _navy.withValues(alpha: 0.7),
+                        color: colors.onSurface.withValues(alpha: 0.72),
                         fontSize: 13,
                         height: 1.35,
                       ),
@@ -683,13 +685,20 @@ class _PromoDialog extends StatelessWidget {
                   const SizedBox(height: 16),
                   CampyLoadingButton(
                     label: ad.ctaLabel ?? 'View offer',
-                    style: FilledButton.styleFrom(backgroundColor: _orange),
+                    style: FilledButton.styleFrom(
+                      backgroundColor: _orange,
+                      foregroundColor: _navy,
+                    ),
                     onPressed: () async {
-                      await AdsService(
-                        client: client,
-                      ).recordEvent(ad.campaignId, 'click');
+                      unawaited(
+                        AdsService(
+                          client: client,
+                        ).recordEvent(ad.campaignId, 'click'),
+                      );
                       if (!context.mounted) return;
+                      final route = ModalRoute.of(context);
                       Navigator.of(context).pop();
+                      await route?.popped;
                       onOpen(ad);
                     },
                   ),

@@ -46,6 +46,11 @@ Supabase service-role key, Firebase service-account JSON, Ssentezo credentials,
 or other private secrets in Vercel; those belong in the relevant Supabase Edge
 Function secrets.
 
+Android updates must be signed with the same stable keystore as the installed
+APK. Keep Codemagic's `campy_keystore` unchanged between releases; switching
+from a debug/local APK or replacing that key makes Android reject in-place
+updates and require a one-time uninstall.
+
 ## Supabase Setup
 
 The project URL is `https://kjgkvhvbabzgdladsqci.supabase.co`. In the Supabase
@@ -83,6 +88,8 @@ Dashboard, open **SQL Editor** and run the SQL files in this order:
     — paid 72-hour product spotlight ads, stock guards, and automatic ad removal.
 16. [`supabase/product_advertising_options_migration.sql`](supabase/product_advertising_options_migration.sql)
     — popup-only or bundled product ads, four-slot limits, and the 5% bundle discount.
+    Then run [`supabase/product_advertising_mobile_money_migration.sql`](supabase/product_advertising_mobile_money_migration.sql)
+    to enable server-verified mobile-money ad payments.
 17. [`supabase/listing_promotions_analytics_migration.sql`](supabase/listing_promotions_analytics_migration.sql)
     — seller-set discounts, discounted checkout pricing, and hourly ad analytics.
 18. [`supabase/campy_official_inbox_migration.sql`](supabase/campy_official_inbox_migration.sql)
@@ -90,6 +97,9 @@ Dashboard, open **SQL Editor** and run the SQL files in this order:
 19. [`supabase/event_management_migration.sql`](supabase/event_management_migration.sql)
     — host event editing, reminders at the 24-hour mark, and server-enforced ticket expiry.
     Run after `events_tickets_wallet_migration.sql` and `community_social_migration.sql`.
+    Then run [`supabase/event_discovery_advertising_migration.sql`](supabase/event_discovery_advertising_migration.sql)
+    after the event, marketplace ads, product mobile-money ads, and platform revenue migrations
+    to enable event ratings, home ranking, and paid event ads.
 20. [`supabase/chat_inbox_improvements_migration.sql`](supabase/chat_inbox_improvements_migration.sql)
     — consolidates each member pair into one chat and adds Campy Official unread tracking.
     Run after the commerce notifications, push/wanted, chat vendor fixes, and Campy Official inbox migrations.
@@ -101,6 +111,36 @@ Dashboard, open **SQL Editor** and run the SQL files in this order:
     messages through it, and prevents members from replying. Run after
     `admin_platform_migration.sql`, `push_welcome_wanted_migration.sql`, and
     `chat_inbox_improvements_migration.sql`.
+    Then run [`supabase/campy_support_admin_profile_migration.sql`](supabase/campy_support_admin_profile_migration.sql)
+    to use the existing Campy admin as the Support sender.
+23. [`supabase/chat_message_controls_migration.sql`](supabase/chat_message_controls_migration.sql)
+    — enables private conversation presence, read receipts, and persistent
+    “Delete for me” / sender-only “Delete for everyone” controls. Run after
+    `schema.sql`, `chat_vendor_account_fixes_migration.sql`, and
+    `chat_inbox_improvements_migration.sql`.
+24. [`supabase/username_mention_rename_migration.sql`](supabase/username_mention_rename_migration.sql)
+    — updates stored mention handles after a username change. Run after
+    `usernames_mentions_migration.sql` and
+    `user_mentions_notifications_migration.sql`.
+
+The Campy Support migration needs a pre-existing, dedicated system profile. If
+it reports that no system account exists, mark the intended Campy Support
+profile as a system account using the admin tools, then rerun the migration.
+Do not use a normal member's profile for this purpose.
+
+### Gig applications
+
+After running `gig_applications_migration.sql`,
+`chat_vendor_account_fixes_migration.sql`,
+`user_mentions_notifications_migration.sql`, and
+`campy_support_inbox_migration.sql`, run
+[`supabase/gig_application_workflow_migration.sql`](supabase/gig_application_workflow_migration.sql)
+last among the gig, chat, and notification migrations. It adds applicant
+details, inbox review controls, Campy Support outcomes, and automatic gig
+closure when all positions are filled. Redeploy `supabase/functions/push-notify`
+after deploying the app changes so gig and order alerts open their conversations.
+This migration includes the gig notification kinds; it supersedes the older
+`gig_notification_kinds_migration.sql` for fresh deployments.
 
 ### Product reviews
 
@@ -110,18 +150,31 @@ to create the product-review table and rating totals. Then run
 [`supabase/product_reviews_public_migration.sql`](supabase/product_reviews_public_migration.sql)
 to enable safe public reviewer display and purchase-verified review writes.
 
+### Event ratings and advertising
+
+Run [`supabase/event_discovery_advertising_migration.sql`](supabase/event_discovery_advertising_migration.sql)
+after `event_management_migration.sql`, `final_marketplace_rules_migration.sql`,
+`product_advertising_mobile_money_migration.sql`, and `platform_revenue_migration.sql`.
+Signed-in members can rate an event once (and update their rating); home event tiles
+rank by average rating, then rating count. Event hosts can buy the existing 72-hour
+home spotlight tiers or a popup, using wallet or mobile money. Event popup ads open
+the event ticket checkout.
+
 ### Offline availability
 
 Campy keeps recent marketplace listings, wanted posts, event/ticket details, and
 chat history available from the device cache. Business account type and event
 ticket/event caches are scoped to each account; ticket QR data uses protected
 device storage and survives account switching. Private chat caches are cleared
-on sign-out; unsent text messages retry after reconnecting. Payments, orders,
-event edits, ticket scans, and photo uploads still require a live connection so
-their server-side checks and storage writes cannot be skipped.
+on sign-out; unsent text messages retry after reconnecting. Chat photos are
+compressed before upload and can be saved to the device gallery; messages
+support per-user deletion and sender-only deletion for everyone. Payments,
+orders, event edits, ticket scans, and photo uploads still require a live
+connection so their server-side checks and storage writes cannot be skipped.
 
-The event-management migration reschedules `campy-event-reminders` to run every
-minute. Enable `pg_cron` for Supabase to deliver 24-hour reminders through the
+Run `supabase/campy_event_reminders_schedule_migration.sql` after the event
+migrations to enable `pg_cron`, schedule `campy-event-reminders` every minute,
+and close expired events every 15 minutes. Reminders use the
 notifications/push integration.
 
 `pg_trgm` must be enabled under **Database > Extensions** before step 5; the
@@ -137,15 +190,19 @@ and **Google**, and add the redirect URLs your build uses (for Google OAuth the
 app uses `com.campy.app.campy://login-callback/` on mobile and the site origin
 on web).
 
-### Verification emails (Resend)
+### Password-reset verification code (Resend)
 
-Forgotten-password resets use an emailed 6-digit code. The
-[`supabase/functions/send-email`](supabase/functions/send-email) Edge Function
-renders the Auth "Send Email" hook through Resend. See its
-[README](supabase/functions/send-email/README.md) for the exact steps: store the
-key with `supabase secrets set RESEND_API_KEY=re_xxx RESEND_FROM="Campy <no-reply@yourdomain>"`,
-deploy with `supabase functions deploy send-email --no-verify-jwt`, and point the
-hook at it with a template that includes `{{ .Token }}`.
+The Flutter reset screen already requests a recovery email, verifies its
+6-digit OTP, and then updates the password. To make Supabase send a code rather
+than only a link, open **Authentication > Email Templates > Reset Password**,
+set the subject to `Your Campy password reset code`, and use
+[`supabase/templates/password_recovery.html`](supabase/templates/password_recovery.html)
+as the message body. The important variable is `{{ .Token }}`. Keep the existing
+Resend SMTP configuration under **Authentication > SMTP Settings**; this
+template change does not require a function deployment or SQL migration.
+
+After saving, request a reset for a test account. The email should contain the
+code, and the app's code-entry screen should accept it. Do not share the code.
 
 ### Storage
 
@@ -198,19 +255,34 @@ Native push delivery requires Firebase outside source control:
 - Add `android/app/google-services.json`.
 - Add `ios/Runner/GoogleService-Info.plist` and enable Push Notifications and Background Modes.
 - Configure Supabase Edge secret `FCM_SERVICE_ACCOUNT` with the Firebase service-account JSON.
-- Deploy `supabase/functions/push-notify` and run `supabase/push_webhook_migration.sql`.
+- Configure the same random value as `PUSH_WEBHOOK_SECRET` in Edge Function secrets
+  and as `campy_push_webhook_secret` in Supabase Vault.
+- Deploy `supabase/functions/push-notify` with JWT verification disabled, then
+  run `supabase/push_webhook_migration.sql`.
+- After `user_mentions_notifications_migration.sql` and the push webhook,
+  run `supabase/campy_official_channel_push_migration.sql` to push each new
+  Official-channel post to every other unblocked member. Mentioned members get
+  one mention alert instead of a duplicate.
+- Run `supabase/push_token_cleanup_migration.sql` after
+  `push_welcome_wanted_migration.sql` so sign-out unregisters that device's
+  push token from the previous account.
 - Do not commit Firebase config or service-account files.
 
 The app already requests permission, registers FCM tokens after sign-in,
 subscribes to Campy release alerts, displays foreground notifications, and
 routes notification taps to listings, chats, Wanted posts, or profiles.
+Other notification-producing features (direct messages, orders, announcements,
+same-university listings, and event reminders) use the shared notification
+webhook and are pushed to each recipient's registered devices.
+Android release alerts open the in-app APK download progress page. Installation
+still requires the user to approve Android's package installer and must use the
+same stable signing key as the installed app.
 
 ## Ssentezo wallet payments
 
-The Flutter app continues to call the `ssentezo-gateway` Supabase Edge
-Function. That function authenticates app requests and forwards them to the
-Node relay in [`ssentezo-relay`](ssentezo-relay); no Flutter endpoint or client
-code change is needed.
+The Flutter app calls the `ssentezo-gateway` Supabase Edge Function. That
+function authenticates app requests and forwards them to the Node relay in
+[`ssentezo-relay`](ssentezo-relay).
 
 Keep `SSENTEZO_API_USER` and `SSENTEZO_API_KEY` as Supabase Edge secrets. Set
 `RELAY_SHARED_SECRET` on the VM and the matching `SSENTEZO_RELAY_TOKEN` Supabase
@@ -228,6 +300,18 @@ requests as unsigned, sent once, and not retried; callbacks must be treated only
 as a signal and verified through the status endpoint before updating a wallet or
 order. Use the [official developer documentation](https://wallet.ssentezo.com/developers/getting-started)
 and [webhook guide](https://wallet.ssentezo.com/developers/webhooks).
+
+Product ad mobile-money checkout is quoted and finalized by the
+`ssentezo-gateway` Edge Function; run the product-ad mobile-money SQL migration
+above and redeploy the function after updating it. Regular purchases and
+wallet payments continue to use the same gateway.
+
+For wallet deposits, also run
+[`supabase/wallet_deposits_migration.sql`](supabase/wallet_deposits_migration.sql)
+after `wallet_payments_migration.sql` and `platform_revenue_migration.sql`, then
+redeploy `ssentezo-gateway`. This migration records unique deposit requests,
+prevents client-side balance credits, and allows only the payment service to
+settle a verified deposit.
 
 Deploy `supabase/functions/ssentezo-gateway` after the relay is configured.
 Test in a SANDBOX merchant account first, then switch to LIVE only after

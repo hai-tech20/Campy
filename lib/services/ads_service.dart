@@ -13,6 +13,7 @@ class ActiveAd {
     this.ctaLabel,
     this.imagePath,
     this.listingId,
+    this.eventId,
   });
 
   factory ActiveAd.fromMap(Map<String, dynamic> map) => ActiveAd(
@@ -26,6 +27,7 @@ class ActiveAd {
     ctaLabel: map['cta_label'] as String?,
     imagePath: map['image_path'] as String?,
     listingId: map['listing_id'] as String?,
+    eventId: map['event_id'] as String?,
   );
 
   final String campaignId;
@@ -38,6 +40,7 @@ class ActiveAd {
   final String? ctaLabel;
   final String? imagePath;
   final String? listingId;
+  final String? eventId;
 }
 
 /// Fetches the ads a signed-in member should see and reports impressions and

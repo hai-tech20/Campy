@@ -2,6 +2,8 @@ import 'dart:js_interop';
 
 import 'package:web/web.dart' as web;
 
+import 'visitor_platform.dart';
+
 /// The install prompt only exists on the web.
 bool supportsInstallPrompt() => true;
 
@@ -26,14 +28,10 @@ external JSBoolean? get _navigatorStandalone;
 /// Best-effort platform sniff from the user agent. Returns one of `'ios'`,
 /// `'android'`, `'windows'`, `'macos'` or `'other'`.
 String visitorPlatform() {
-  final ua = web.window.navigator.userAgent.toLowerCase();
-  if (ua.contains('iphone') || ua.contains('ipad') || ua.contains('ipod')) {
-    return 'ios';
-  }
-  if (ua.contains('android')) return 'android';
-  if (ua.contains('windows')) return 'windows';
-  if (ua.contains('macintosh') || ua.contains('mac os x')) return 'macos';
-  return 'other';
+  return visitorPlatformFor(
+    web.window.navigator.userAgent,
+    maxTouchPoints: web.window.navigator.maxTouchPoints,
+  );
 }
 
 /// The `beforeinstallprompt` event carries the deferred one-tap install. We
@@ -51,13 +49,19 @@ bool _listening = false;
 void prepareInstallPrompt() {
   if (_listening) return;
   _listening = true;
-  web.window.addEventListener('beforeinstallprompt', (web.Event event) {
-    event.preventDefault();
-    _installEvent = event;
-  }.toJS);
-  web.window.addEventListener('appinstalled', (web.Event event) {
-    _installEvent = null;
-  }.toJS);
+  web.window.addEventListener(
+    'beforeinstallprompt',
+    (web.Event event) {
+      event.preventDefault();
+      _installEvent = event;
+    }.toJS,
+  );
+  web.window.addEventListener(
+    'appinstalled',
+    (web.Event event) {
+      _installEvent = null;
+    }.toJS,
+  );
 }
 
 /// True while the browser has offered an in-place, one-tap install.

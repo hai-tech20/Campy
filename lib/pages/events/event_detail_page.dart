@@ -4,6 +4,7 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../../services/event_offline_cache.dart';
 import '../../services/events_service.dart';
+import '../../services/user_facing_errors.dart';
 import '../../services/wallet_service.dart';
 import '../../widgets/cached_image.dart';
 import '../../widgets/payment_ui.dart';
@@ -36,11 +37,15 @@ class _EventDetailPageState extends State<EventDetailPage> {
   final _nameController = TextEditingController();
   final _phoneController = TextEditingController();
 
-  late final CampyEvent _event = widget.event;
+  late CampyEvent _event = widget.event;
   String _ticketType = 'individual';
   EventTicketQuote? _quote;
   bool _loadingQuote = true;
   bool _paying = false;
+  int? _myRating;
+  bool _loadingMyRating = false;
+  bool _savingRating = false;
+  String? _ratingError;
 
   String? get _posterUrl => eventPosterUrl(widget.client, _event.posterPath);
 
@@ -65,6 +70,7 @@ class _EventDetailPageState extends State<EventDetailPage> {
       _nameController.text = user!.userMetadata!['full_name'] as String;
     }
     _loadQuote();
+    _loadMyRating();
   }
 
   @override
@@ -95,6 +101,72 @@ class _EventDetailPageState extends State<EventDetailPage> {
     if (_ticketType == value) return;
     setState(() => _ticketType = value);
     _loadQuote();
+  }
+
+  Future<void> _loadMyRating() async {
+    if (widget.client.auth.currentUser == null) return;
+    setState(() => _loadingMyRating = true);
+    try {
+      final rating = await EventsService(
+        client: widget.client,
+      ).myEventRating(_event.id);
+      if (!mounted) return;
+      setState(() {
+        _myRating = rating;
+        _loadingMyRating = false;
+        _ratingError = null;
+      });
+    } catch (error) {
+      if (!mounted) return;
+      setState(() {
+        _loadingMyRating = false;
+        _ratingError = userFacingError(
+          error,
+          fallback: 'Could not load your event rating. Please try again.',
+        );
+      });
+    }
+  }
+
+  Future<void> _rateEvent(int stars) async {
+    if (widget.client.auth.currentUser == null) {
+      if (widget.onSignInRequired != null) {
+        await widget.onSignInRequired!.call();
+      } else {
+        _message('Sign in to rate this event.', error: true);
+      }
+      return;
+    }
+    if (_savingRating) return;
+    setState(() {
+      _savingRating = true;
+      _ratingError = null;
+    });
+    try {
+      final summary = await EventsService(
+        client: widget.client,
+      ).rateEvent(eventId: _event.id, stars: stars);
+      if (!mounted) return;
+      setState(() {
+        _event = _event.copyWith(
+          ratingAvg: summary.average,
+          ratingCount: summary.count,
+        );
+        _myRating = stars;
+        _savingRating = false;
+      });
+      _message('Your event rating was saved.');
+    } catch (error) {
+      if (!mounted) return;
+      final message = userFacingError(
+        error,
+        fallback: 'Could not save your rating. Please try again.',
+      );
+      setState(() {
+        _savingRating = false;
+        _ratingError = message;
+      });
+    }
   }
 
   Future<void> _pay() async {
@@ -265,6 +337,8 @@ class _EventDetailPageState extends State<EventDetailPage> {
                       height: 1.15,
                     ),
                   ),
+                  const SizedBox(height: 12),
+                  _ratingCard(theme),
                   const SizedBox(height: 14),
                   _infoRow(
                     Icons.event_rounded,
@@ -327,6 +401,98 @@ class _EventDetailPageState extends State<EventDetailPage> {
         ],
       ),
       bottomNavigationBar: _payBar(context, live),
+    );
+  }
+
+  Widget _ratingCard(ThemeData theme) {
+    final signedIn = widget.client.auth.currentUser != null;
+    final averageLabel = _event.ratingCount == 0
+        ? 'No ratings yet'
+        : '${_event.ratingAvg.toStringAsFixed(1)} · ${_event.ratingCount} '
+              '${_event.ratingCount == 1 ? 'rating' : 'ratings'}';
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+      decoration: BoxDecoration(
+        color: const Color(0xFFFFC857).withValues(alpha: 0.13),
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(
+          color: const Color(0xFFFFC857).withValues(alpha: 0.4),
+        ),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              const Icon(Icons.star_rounded, color: Color(0xFFE7A900)),
+              const SizedBox(width: 6),
+              Expanded(
+                child: Text(
+                  averageLabel,
+                  style: theme.textTheme.titleSmall?.copyWith(
+                    color: _navy,
+                    fontWeight: FontWeight.w900,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          if (signedIn) ...[
+            const SizedBox(height: 4),
+            Text(
+              _myRating == null ? 'Rate this event' : 'Your rating',
+              style: theme.textTheme.bodySmall?.copyWith(
+                color: _navy.withValues(alpha: 0.7),
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+            Row(
+              children: [
+                for (var stars = 1; stars <= 5; stars++)
+                  IconButton(
+                    tooltip: 'Rate $stars ${stars == 1 ? 'star' : 'stars'}',
+                    onPressed: _savingRating ? null : () => _rateEvent(stars),
+                    visualDensity: VisualDensity.compact,
+                    padding: EdgeInsets.zero,
+                    constraints: const BoxConstraints(
+                      minWidth: 40,
+                      minHeight: 40,
+                    ),
+                    icon: Icon(
+                      _myRating != null && stars <= _myRating!
+                          ? Icons.star_rounded
+                          : Icons.star_outline_rounded,
+                      color: const Color(0xFFE7A900),
+                      size: 28,
+                    ),
+                  ),
+                if (_savingRating || _loadingMyRating)
+                  const Padding(
+                    padding: EdgeInsets.only(left: 8),
+                    child: SizedBox(
+                      width: 18,
+                      height: 18,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    ),
+                  ),
+              ],
+            ),
+          ] else
+            TextButton(
+              onPressed: widget.onSignInRequired == null
+                  ? null
+                  : () => widget.onSignInRequired!.call(),
+              child: const Text('Sign in to rate'),
+            ),
+          if (_ratingError != null)
+            Text(
+              _ratingError!,
+              style: theme.textTheme.bodySmall?.copyWith(
+                color: theme.colorScheme.error,
+              ),
+            ),
+        ],
+      ),
     );
   }
 

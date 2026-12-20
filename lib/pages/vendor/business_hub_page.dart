@@ -5,7 +5,9 @@ import 'package:image_picker/image_picker.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../../services/storage_service.dart';
+import '../../services/user_facing_errors.dart';
 import '../../services/vendor_service.dart';
+import '../../services/wallet_service.dart';
 import '../../widgets/cached_image.dart';
 import '../../widgets/loading_button.dart';
 import '../../widgets/payment_ui.dart';
@@ -30,7 +32,6 @@ class BusinessHub extends StatefulWidget {
     this.universityName = '',
     required this.onSell,
     this.onOpenWants,
-    this.onPostGig,
   });
 
   final SupabaseClient client;
@@ -38,11 +39,8 @@ class BusinessHub extends StatefulWidget {
   final String universityName;
   final VoidCallback onSell;
 
-  /// Opens the campus Wants & Gigs board from the Business hub.
+  /// Opens the campus Wants board from the Business hub.
   final VoidCallback? onOpenWants;
-
-  /// Opens the "Post a gig" form from the Business hub.
-  final VoidCallback? onPostGig;
 
   @override
   State<BusinessHub> createState() => _BusinessHubState();
@@ -111,7 +109,10 @@ class _BusinessHubState extends State<BusinessHub> {
       try {
         activity = await _vendor.campaignActivity();
       } catch (error) {
-        activityError = '$error';
+        activityError = userFacingError(
+          error,
+          fallback: 'Could not load campaign analytics. Please try again.',
+        );
       }
       final isAdmin = await _vendor.isAdmin();
       if (!mounted) return;
@@ -128,7 +129,12 @@ class _BusinessHubState extends State<BusinessHub> {
     } catch (error) {
       if (!mounted) return;
       setState(() => _loading = false);
-      _showMessage('Could not load your business: $error');
+      _showMessage(
+        userFacingError(
+          error,
+          fallback: 'Could not load your business. Please try again.',
+        ),
+      );
     }
   }
 
@@ -146,7 +152,14 @@ class _BusinessHubState extends State<BusinessHub> {
         _analyticsUpdatedAt = DateTime.now();
       });
     } catch (error) {
-      if (mounted) setState(() => _analyticsError = '$error');
+      if (mounted) {
+        setState(
+          () => _analyticsError = userFacingError(
+            error,
+            fallback: 'Could not refresh campaign analytics. Please try again.',
+          ),
+        );
+      }
     } finally {
       _refreshingAnalytics = false;
     }
@@ -195,7 +208,9 @@ class _BusinessHubState extends State<BusinessHub> {
       await _reload();
     } catch (error) {
       if (!mounted) return;
-      _showMessage('Could not save the shop: $error');
+      _showMessage(
+        userFacingError(error, fallback: 'Could not save the shop. Try again.'),
+      );
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -290,7 +305,12 @@ class _BusinessHubState extends State<BusinessHub> {
       await _reload();
     } catch (error) {
       if (!mounted) return;
-      _showMessage('Could not upload the image: $error');
+      _showMessage(
+        userFacingError(
+          error,
+          fallback: 'Could not upload the image. Please try again.',
+        ),
+      );
     }
   }
 
@@ -326,7 +346,12 @@ class _BusinessHubState extends State<BusinessHub> {
       await _reload();
     } catch (error) {
       if (!mounted) return;
-      _showMessage('Could not delete the shop: $error');
+      _showMessage(
+        userFacingError(
+          error,
+          fallback: 'Could not delete the shop. Try again.',
+        ),
+      );
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -362,7 +387,12 @@ class _BusinessHubState extends State<BusinessHub> {
       await _reload();
     } catch (error) {
       if (!mounted) return;
-      _showMessage('Could not delete the product: $error');
+      _showMessage(
+        userFacingError(
+          error,
+          fallback: 'Could not delete the product. Please try again.',
+        ),
+      );
     } finally {
       if (mounted) setState(() => _busyProductId = null);
     }
@@ -440,7 +470,14 @@ class _BusinessHubState extends State<BusinessHub> {
       );
       await _reload();
     } catch (error) {
-      if (mounted) _showMessage('Could not update the discount: $error');
+      if (mounted) {
+        _showMessage(
+          userFacingError(
+            error,
+            fallback: 'Could not update the discount. Please try again.',
+          ),
+        );
+      }
     } finally {
       if (mounted) setState(() => _busyProductId = null);
     }
@@ -454,7 +491,12 @@ class _BusinessHubState extends State<BusinessHub> {
       await _reload();
     } catch (error) {
       if (!mounted) return;
-      _showMessage('Could not request verification: $error');
+      _showMessage(
+        userFacingError(
+          error,
+          fallback: 'Could not request verification. Please try again.',
+        ),
+      );
     }
   }
 
@@ -607,31 +649,85 @@ class _BusinessHubState extends State<BusinessHub> {
       includePopup: selection.popup,
     );
 
-    final ready = await ensureWalletPin(context, client: widget.client);
-    if (!ready || !mounted) return;
-    final pin = await promptWalletPin(
+    final payment = await showPaymentMethodSheet(
       context,
       client: widget.client,
-      purpose: 'Advertise ${product.title}',
       amountUgx: totalUgx,
+      title: 'Advertise ${product.title}',
     );
-    if (pin == null || !mounted) return;
+    if (payment == null || !mounted) return;
 
+    String? pin;
+    if (payment.method == PaymentMethod.wallet) {
+      final ready = await ensureWalletPin(context, client: widget.client);
+      if (!ready || !mounted) return;
+      pin = await promptWalletPin(
+        context,
+        client: widget.client,
+        purpose: 'Advertise ${product.title}',
+        amountUgx: totalUgx,
+      );
+      if (pin == null || !mounted) return;
+    }
+
+    final mobileMoneyReference = payment.method == PaymentMethod.mobileMoney
+        ? 'CAMPY-AD-${product.id}-${DateTime.now().microsecondsSinceEpoch}'
+        : null;
     setState(() => _busyProductId = product.id);
     try {
-      await _vendor.advertiseListing(
-        listingId: product.id,
-        tierUgx: selection.tier,
-        includeSpotlight: selection.spotlight,
-        includePopup: selection.popup,
-        pin: pin,
-      );
+      if (payment.method == PaymentMethod.wallet) {
+        await _vendor.advertiseListing(
+          listingId: product.id,
+          tierUgx: selection.tier,
+          includeSpotlight: selection.spotlight,
+          includePopup: selection.popup,
+          pin: pin!,
+        );
+      } else {
+        final response = await widget.client.functions.invoke(
+          'ssentezo-gateway',
+          body: {
+            'action': 'advertise',
+            'listingId': product.id,
+            'tierUgx': selection.tier,
+            'includeSpotlight': selection.spotlight,
+            'includePopup': selection.popup,
+            'externalReference': mobileMoneyReference,
+            'msisdn': payment.phone,
+            'name': '',
+          },
+        );
+        final data = response.data;
+        final result = data is Map ? data['result'] : null;
+        final resultData = result is Map ? result['data'] : null;
+        final status = resultData is Map
+            ? resultData['transactionStatus']?.toString()
+            : null;
+        if (status != 'SUCCEEDED') {
+          if (mounted) {
+            _showMessage(
+              status == 'PENDING'
+                  ? 'Your mobile money payment is processing. Do not retry yet. Reference: $mobileMoneyReference'
+                  : 'Mobile money payment was not completed. Please try again.',
+            );
+          }
+          return;
+        }
+      }
       if (!mounted) return;
       _showMessage('${product.title} advertising is live for 72 hours.');
       await _reload();
     } catch (error) {
       if (!mounted) return;
-      _showMessage('Could not advertise the listing: $error');
+      final message = userFacingError(
+        error,
+        fallback: 'Could not advertise the listing. Please try again.',
+      );
+      _showMessage(
+        mobileMoneyReference == null
+            ? message
+            : '$message If payment may have gone through, check with your mobile money provider before retrying. Reference: $mobileMoneyReference',
+      );
     } finally {
       if (mounted) setState(() => _busyProductId = null);
     }
@@ -659,7 +755,12 @@ class _BusinessHubState extends State<BusinessHub> {
       await _reload();
     } catch (error) {
       if (!mounted) return;
-      _showMessage('Could not update the promotion: $error');
+      _showMessage(
+        userFacingError(
+          error,
+          fallback: 'Could not update the promotion. Please try again.',
+        ),
+      );
     } finally {
       if (mounted) setState(() => _busyCampaignId = null);
     }
@@ -1516,40 +1617,23 @@ class _BusinessHubState extends State<BusinessHub> {
             ),
           ),
         ),
-        if (widget.onOpenWants != null || widget.onPostGig != null) ...[
+        if (widget.onOpenWants != null) ...[
           const SizedBox(height: 8),
           Card(
             child: Column(
               children: [
-                if (widget.onOpenWants != null)
-                  ListTile(
-                    leading: const Icon(Icons.forum_outlined, color: _teal),
-                    title: const Text(
-                      'Wants board',
-                      style: TextStyle(fontWeight: FontWeight.w900),
-                    ),
-                    subtitle: const Text(
-                      'See what your campus is looking for.',
-                    ),
-                    trailing: const Icon(Icons.chevron_right),
-                    onTap: widget.onOpenWants,
+                ListTile(
+                  leading: const Icon(Icons.forum_outlined, color: _teal),
+                  title: const Text(
+                    'Wants board',
+                    style: TextStyle(fontWeight: FontWeight.w900),
                   ),
-                if (widget.onPostGig != null)
-                  ListTile(
-                    leading: const Icon(
-                      Icons.work_outline_rounded,
-                      color: _teal,
-                    ),
-                    title: const Text(
-                      'Post a gig',
-                      style: TextStyle(fontWeight: FontWeight.w900),
-                    ),
-                    subtitle: const Text(
-                      'Offer a service or skill to students.',
-                    ),
-                    trailing: const Icon(Icons.chevron_right),
-                    onTap: widget.onPostGig,
+                  subtitle: const Text(
+                    'See what your campus is looking for.',
                   ),
+                  trailing: const Icon(Icons.chevron_right),
+                  onTap: widget.onOpenWants,
+                ),
               ],
             ),
           ),

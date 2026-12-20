@@ -7,8 +7,6 @@ import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
-import 'app_update_service.dart';
-
 const _alertsChannelId = 'campy_alerts';
 
 /// Background message handler for Firebase Cloud Messaging.
@@ -36,14 +34,18 @@ Future<void> campyPushBackgroundHandler(RemoteMessage message) async {
         >()
         ?.createNotificationChannel(_alertsChannel);
     await plugin.show(
-      id: title.hashCode & 0x7FFFFFFF,
+      id:
+          (message.messageId ??
+                  DateTime.now().microsecondsSinceEpoch.toString())
+              .hashCode &
+          0x7FFFFFFF,
       title: title,
       body: body,
       notificationDetails: _headsUpDetails(),
       payload: message.data['path']?.toString(),
     );
-  } catch (_) {
-    // A background draw is best-effort. The next foreground open still syncs.
+  } catch (error) {
+    debugPrint('Could not display a background Campy notification: $error');
   }
 }
 
@@ -87,7 +89,17 @@ class CampyPush {
   /// Emits a deep-link path when the user taps a push/local notification,
   /// e.g. `listing/<id>`, `wanted/<id>`, `chat/<id>`, `profile/<id>`.
   /// Assign a handler here; it is called on the main isolate.
-  static void Function(String path)? onOpenPath;
+  static void Function(String path)? _onOpenPath;
+  static String? _pendingOpenPath;
+
+  static set onOpenPath(void Function(String path)? handler) {
+    _onOpenPath = handler;
+    final pendingPath = _pendingOpenPath;
+    if (handler != null && pendingPath != null) {
+      _pendingOpenPath = null;
+      handler(pendingPath);
+    }
+  }
 
   /// Initialises Firebase (guarded), the local-notifications plugin, the
   /// Android notification channel, and requests notification permission.
@@ -148,6 +160,8 @@ class CampyPush {
       if (initial != null) _emitPathFromMessage(initial);
 
       _available = true;
+      final userId = Supabase.instance.client.auth.currentUser?.id;
+      if (userId != null) unawaited(syncToken(userId));
     } catch (error) {
       debugPrint('Campy push setup failed: $error');
       _available = false;
@@ -160,7 +174,8 @@ class CampyPush {
     try {
       // ignore: deprecated_member_use
       return await FirebaseMessaging.instance.getToken();
-    } catch (_) {
+    } catch (error) {
+      debugPrint('Could not fetch the Campy FCM token: $error');
       return null;
     }
   }
@@ -168,7 +183,7 @@ class CampyPush {
   /// Fetches the FCM token and upserts it for [userId] via the Supabase RPC
   /// `register_push_token(p_token, p_platform)`. Uses Supabase.instance.client.
   static Future<void> syncToken(String userId) async {
-    if (userId.isEmpty) return;
+    if (userId.isEmpty || _platform == 'unknown') return;
 
     final token = await currentToken();
     if (token == null || token.isEmpty) return;
@@ -176,12 +191,14 @@ class CampyPush {
     try {
       final prefs = await SharedPreferences.getInstance();
       await prefs.setString(_tokenPrefsKey, token);
-    } catch (_) {
-      // Caching is best-effort; the RPC below still runs.
+    } catch (error) {
+      debugPrint('Could not cache the Campy FCM token: $error');
     }
 
     try {
-      await Supabase.instance.client.rpc(
+      final client = Supabase.instance.client;
+      if (client.auth.currentUser?.id != userId) return;
+      await client.rpc(
         'register_push_token',
         params: {'p_token': token, 'p_platform': _platform},
       );
@@ -195,9 +212,26 @@ class CampyPush {
     try {
       final prefs = await SharedPreferences.getInstance();
       await prefs.remove(_tokenPrefsKey);
-    } catch (_) {
-      // Best-effort.
+    } catch (error) {
+      debugPrint('Could not clear the cached Campy FCM token: $error');
     }
+  }
+
+  /// Unregisters this device from the current user's push targets before
+  /// signing out, then clears its local token cache.
+  static Future<void> unregisterToken(String userId) async {
+    try {
+      final client = Supabase.instance.client;
+      if (client.auth.currentUser?.id != userId) return;
+      final prefs = await SharedPreferences.getInstance();
+      final token = prefs.getString(_tokenPrefsKey);
+      if (token != null && token.isNotEmpty && userId.isNotEmpty) {
+        await client.rpc('unregister_push_token', params: {'p_token': token});
+      }
+    } catch (error) {
+      debugPrint('Could not unregister the Campy push token: $error');
+    }
+    await clearToken();
   }
 
   static Future<void> _setupLocalNotifications(
@@ -224,8 +258,8 @@ class CampyPush {
             AndroidFlutterLocalNotificationsPlugin
           >();
       await android?.requestNotificationsPermission();
-    } catch (_) {
-      // Never block startup on local-notification setup.
+    } catch (error) {
+      debugPrint('Could not initialize Campy local notifications: $error');
     }
   }
 
@@ -239,8 +273,8 @@ class CampyPush {
             AndroidFlutterLocalNotificationsPlugin
           >()
           ?.createNotificationChannel(channel);
-    } catch (_) {
-      // Only supported on Android 8.0+; harmless everywhere else.
+    } catch (error) {
+      debugPrint('Could not create the Campy notification channel: $error');
     }
   }
 
@@ -267,8 +301,8 @@ class CampyPush {
         notificationDetails: _headsUpDetails(),
         payload: _pathFromData(message.data),
       );
-    } catch (_) {
-      // Showing a foreground notification is best-effort.
+    } catch (error) {
+      debugPrint('Could not display a foreground Campy notification: $error');
     }
   }
 
@@ -291,38 +325,27 @@ class CampyPush {
         notificationDetails: _headsUpDetails(),
         payload: payload,
       );
-    } catch (_) {
-      // The in-app dialog still offers the download.
+    } catch (error) {
+      debugPrint('Could not display the Campy system notification: $error');
     }
   }
 
   static void _openPayload(String? payload) {
     if (payload == null || payload.isEmpty) return;
-    if (payload == 'app-update') {
-      if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android) {
-        unawaited(_openUpdateDownload());
-      }
-      return;
-    }
-    onOpenPath?.call(payload);
+    _emitOpenPath(payload);
   }
 
   static void _emitPathFromMessage(RemoteMessage message) {
     final path = _pathFromData(message.data);
-    if (path == 'app-update') {
-      if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android) {
-        unawaited(_openUpdateDownload());
-      }
-    } else if (path != null) {
-      onOpenPath?.call(path);
-    }
+    if (path != null) _emitOpenPath(path);
   }
 
-  static Future<void> _openUpdateDownload() async {
-    try {
-      await openAppUpdateDownload();
-    } catch (error) {
-      debugPrint('Could not open the Campy update download: $error');
+  static void _emitOpenPath(String path) {
+    final handler = _onOpenPath;
+    if (handler == null) {
+      _pendingOpenPath = path;
+    } else {
+      handler(path);
     }
   }
 

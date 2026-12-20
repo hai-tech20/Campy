@@ -46,6 +46,25 @@ void main() {
     expect(onlyAd.campaignId, ads.first.campaignId);
   });
 
+  test('active event ads retain their event destination', () {
+    final ad = ActiveAd.fromMap({
+      'campaign_id': 'event-campaign',
+      'vendor_id': null,
+      'shop_name': 'Campus event',
+      'shop_verified': false,
+      'title': 'Campus event',
+      'body': 'Sponsored event',
+      'cta_label': 'Buy ticket',
+      'image_path': 'events/poster.jpg',
+      'listing_id': null,
+      'priority': 200,
+      'event_id': 'event-1',
+    });
+
+    expect(ad.eventId, 'event-1');
+    expect(ad.ctaLabel, 'Buy ticket');
+  });
+
   test('bundle total applies five percent to both placement prices', () {
     expect(
       calculateProductAdvertisingTotalUgx(

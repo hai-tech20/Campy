@@ -20,6 +20,8 @@ import 'package:url_launcher/url_launcher.dart';
 
 import 'pages/admin/admin_hub_page.dart';
 import 'pages/admin/admin_inbox_page.dart';
+import 'pages/app_update_download_page.dart';
+import 'pages/events/event_detail_page.dart';
 import 'pages/events/event_form_page.dart';
 import 'pages/events/upcoming_events_page.dart';
 import 'pages/forgot_password_page.dart';
@@ -36,6 +38,7 @@ import 'services/places_service.dart';
 import 'services/wallet_service.dart';
 import 'services/push_service.dart';
 import 'services/storage_service.dart';
+import 'services/user_facing_errors.dart';
 import 'services/username_rules.dart';
 import 'services/native_toast.dart';
 import 'services/offline_cache.dart';
@@ -57,6 +60,8 @@ import 'widgets/university_picker.dart';
 const _orange = Color(0xFFF36B21);
 const _navy = Color(0xFF172746);
 const _teal = Color(0xFF2E8E86);
+const _promotionGreen = Color(0xFF18864B);
+const _promotionBackground = Color(0xFFEAF7EF);
 const _chatImageBucket = 'campy-chat-images';
 const _verifiedGreen = Color(0xFF16A34A);
 
@@ -421,6 +426,31 @@ String _conditionLabel(String condition) {
   }
 }
 
+int compareCampusFeedListings({
+  required double? leftDistanceKm,
+  required double? rightDistanceKm,
+  required int leftRatingCount,
+  required int rightRatingCount,
+  required double leftRatingAverage,
+  required double rightRatingAverage,
+  required int leftOriginalOrder,
+  required int rightOriginalOrder,
+}) {
+  if (leftDistanceKm != null &&
+      rightDistanceKm != null &&
+      leftDistanceKm != rightDistanceKm) {
+    return leftDistanceKm.compareTo(rightDistanceKm);
+  }
+  if (leftDistanceKm == null && rightDistanceKm != null) return 1;
+  if (leftDistanceKm != null && rightDistanceKm == null) return -1;
+
+  final reviewCount = rightRatingCount.compareTo(leftRatingCount);
+  if (reviewCount != 0) return reviewCount;
+  final average = rightRatingAverage.compareTo(leftRatingAverage);
+  if (average != 0) return average;
+  return leftOriginalOrder.compareTo(rightOriginalOrder);
+}
+
 /// What a member's public profile loads: their live listings, storefront name
 /// and rating summary.
 class _ProfileContent {
@@ -497,10 +527,13 @@ class _WantedPost {
     required this.placeLabel,
     required this.createdAt,
     this.postType = 'wanted',
+    this.authorVerified = false,
     this.likeCount = 0,
     this.commentCount = 0,
     this.shareCount = 0,
     this.applicationCount = 0,
+    this.selectedCount = 0,
+    this.peopleNeeded = 1,
     this.appliedByMe = false,
     this.isGigOwner = false,
     this.liked = false,
@@ -517,6 +550,7 @@ class _WantedPost {
   final String? authorPhotoUrl;
   final String? placeLabel;
   final DateTime? createdAt;
+  final bool authorVerified;
 
   /// 'wanted' (someone is looking for something) or 'gig' (someone offers a
   /// service). Backed by public.wanted_posts.post_type.
@@ -525,6 +559,8 @@ class _WantedPost {
   final int commentCount;
   final int shareCount;
   final int applicationCount;
+  final int selectedCount;
+  final int peopleNeeded;
   final bool appliedByMe;
   final bool isGigOwner;
   final bool liked;
@@ -544,11 +580,14 @@ class _WantedPost {
     'author_photo_url': authorPhotoUrl,
     'place_label': placeLabel,
     'created_at': createdAt?.toIso8601String(),
+    'author_verified': authorVerified,
     'post_type': postType,
     'like_count': likeCount,
     'comment_count': commentCount,
     'share_count': shareCount,
     'application_count': applicationCount,
+    'selected_count': selectedCount,
+    'people_needed': peopleNeeded,
     'applied_by_me': appliedByMe,
     'is_gig_owner': isGigOwner,
     'liked': liked,
@@ -567,11 +606,14 @@ class _WantedPost {
     authorPhotoUrl: json['author_photo_url'] as String?,
     placeLabel: json['place_label'] as String?,
     createdAt: DateTime.tryParse(json['created_at'] as String? ?? ''),
+    authorVerified: json['author_verified'] == true,
     postType: json['post_type'] as String? ?? 'wanted',
     likeCount: (json['like_count'] as num?)?.toInt() ?? 0,
     commentCount: (json['comment_count'] as num?)?.toInt() ?? 0,
     shareCount: (json['share_count'] as num?)?.toInt() ?? 0,
     applicationCount: (json['application_count'] as num?)?.toInt() ?? 0,
+    selectedCount: (json['selected_count'] as num?)?.toInt() ?? 0,
+    peopleNeeded: (json['people_needed'] as num?)?.toInt() ?? 1,
     appliedByMe: json['applied_by_me'] == true,
     isGigOwner: json['is_gig_owner'] == true,
     liked: json['liked'] == true,
@@ -584,6 +626,8 @@ class _WantedPost {
     int? commentCount,
     int? shareCount,
     int? applicationCount,
+    int? selectedCount,
+    int? peopleNeeded,
     bool? appliedByMe,
     bool? isGigOwner,
     bool? liked,
@@ -600,10 +644,13 @@ class _WantedPost {
     placeLabel: placeLabel,
     createdAt: createdAt,
     postType: postType,
+    authorVerified: authorVerified,
     likeCount: likeCount ?? this.likeCount,
     commentCount: commentCount ?? this.commentCount,
     shareCount: shareCount ?? this.shareCount,
     applicationCount: applicationCount ?? this.applicationCount,
+    selectedCount: selectedCount ?? this.selectedCount,
+    peopleNeeded: peopleNeeded ?? this.peopleNeeded,
     appliedByMe: appliedByMe ?? this.appliedByMe,
     isGigOwner: isGigOwner ?? this.isGigOwner,
     liked: liked ?? this.liked,
@@ -626,7 +673,7 @@ class CampyHome extends StatefulWidget {
   State<CampyHome> createState() => _CampyHomeState();
 }
 
-class _CampyHomeState extends State<CampyHome> {
+class _CampyHomeState extends State<CampyHome> with WidgetsBindingObserver {
   final _searchController = TextEditingController();
   final _wantedSearchController = TextEditingController();
 
@@ -672,8 +719,12 @@ class _CampyHomeState extends State<CampyHome> {
   StreamSubscription<List<Map<String, dynamic>>>? _notificationSubscription;
   StreamSubscription<List<Map<String, dynamic>>>? _chatMessageSubscription;
   StreamSubscription<List<Map<String, dynamic>>>? _officialMessageSubscription;
+  RealtimeChannel? _onlinePresenceChannel;
+  String? _onlinePresenceUserId;
   final Map<String, int> _unreadByConversation = {};
   final Map<String, Map<String, dynamic>> _latestChatMessages = {};
+  final Set<String> _hiddenChatMessageIds = {};
+  int _chatSnapshotRevision = 0;
 
   /// Live conversations for the signed-in member, captured so a tapped chat
   /// can resolve its peer without re-querying.
@@ -764,6 +815,7 @@ class _CampyHomeState extends State<CampyHome> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _universityDirectory = UniversityDirectory.load();
     _captureDeepLink();
     _listenForIncomingLinks();
@@ -784,6 +836,7 @@ class _CampyHomeState extends State<CampyHome> {
     final client = widget.client;
     final userId = client?.auth.currentUser?.id;
     _chatCacheUserId = userId;
+    _setOnlinePresence(userId);
     if (userId != null) unawaited(_loadCachedChatThreads(userId));
     if (userId != null) unawaited(_refreshEventShortcutVisibility(userId));
     if (userId == null) unawaited(ChatOfflineCache.clearAll());
@@ -819,6 +872,7 @@ class _CampyHomeState extends State<CampyHome> {
       if (!mounted) return;
       final previousUserId = _chatCacheUserId;
       if (previousUserId != nextUserId) {
+        _setOnlinePresence(nextUserId);
         unawaited(_notificationSubscription?.cancel());
         unawaited(_chatMessageSubscription?.cancel());
         unawaited(_officialMessageSubscription?.cancel());
@@ -835,6 +889,7 @@ class _CampyHomeState extends State<CampyHome> {
         _cachedChatThreads = const [];
         _unreadByConversation.clear();
         _latestChatMessages.clear();
+        _hiddenChatMessageIds.clear();
         setState(() {
           _hasMyTickets = false;
           _hasHostedEvents = false;
@@ -885,6 +940,78 @@ class _CampyHomeState extends State<CampyHome> {
         unawaited(_maybePromptAccountType());
       }
     });
+  }
+
+  void _setOnlinePresence(String? userId) {
+    final previous = _onlinePresenceChannel;
+    _onlinePresenceChannel = null;
+    _onlinePresenceUserId = userId;
+    if (previous != null) unawaited(_removeOnlinePresence(previous));
+    final client = widget.client;
+    if (client == null || userId == null || userId.isEmpty) return;
+
+    final channel = client.channel(
+      'campy-user-presence:$userId',
+      opts: RealtimeChannelConfig(private: true, key: userId),
+    );
+    _onlinePresenceChannel = channel;
+    channel.subscribe((status, error) {
+      if (status == RealtimeSubscribeStatus.subscribed &&
+          WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed) {
+        unawaited(_publishOnlinePresence(channel, userId));
+      } else if (error != null) {
+        debugPrint('Campy online presence is unavailable: $error');
+      }
+    });
+  }
+
+  Future<void> _publishOnlinePresence(
+    RealtimeChannel channel,
+    String userId,
+  ) async {
+    if (_onlinePresenceChannel != channel || _onlinePresenceUserId != userId) {
+      return;
+    }
+    try {
+      await channel.track({'user_id': userId});
+    } catch (error) {
+      debugPrint('Could not publish Campy online presence: $error');
+    }
+  }
+
+  Future<void> _removeOnlinePresence(RealtimeChannel channel) async {
+    try {
+      await channel.untrack();
+    } catch (error) {
+      debugPrint('Could not clear Campy online presence: $error');
+    }
+    try {
+      await widget.client?.removeChannel(channel);
+    } catch (error) {
+      debugPrint('Could not remove Campy online presence channel: $error');
+    }
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    final channel = _onlinePresenceChannel;
+    final userId = _onlinePresenceUserId;
+    if (channel == null || userId == null) return;
+    if (state == AppLifecycleState.resumed) {
+      unawaited(_publishOnlinePresence(channel, userId));
+    } else if (state == AppLifecycleState.inactive ||
+        state == AppLifecycleState.hidden ||
+        state == AppLifecycleState.paused) {
+      unawaited(_unpublishOnlinePresence(channel));
+    }
+  }
+
+  Future<void> _unpublishOnlinePresence(RealtimeChannel channel) async {
+    try {
+      await channel.untrack();
+    } catch (error) {
+      debugPrint('Could not clear Campy online presence: $error');
+    }
   }
 
   /// Subscribes to App Links / custom-scheme URIs delivered while the app is
@@ -947,6 +1074,34 @@ class _CampyHomeState extends State<CampyHome> {
 
   /// Deep-link path coming from a notification tap (`listing/<id>` etc.).
   void _handleDeepLinkPath(String path) {
+    if (path == 'app-update') {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) unawaited(_openUpdateFromNotification());
+      });
+      return;
+    }
+    if (path == 'alerts' ||
+        path == 'orders' ||
+        path == 'wallet' ||
+        path == 'tickets' ||
+        path == 'events') {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        switch (path) {
+          case 'alerts':
+            _openNotifications();
+          case 'orders':
+            _openOrderRequests();
+          case 'wallet':
+            _openWallet();
+          case 'tickets':
+            _openUpcomingEvents();
+          case 'events':
+            _openHostEvents();
+        }
+      });
+      return;
+    }
     final segments = path.split('/').where((part) => part.isNotEmpty).toList();
     if (segments.length >= 2) {
       _handleIncomingUri(Uri.parse('campy:///$path'));
@@ -1044,9 +1199,50 @@ class _CampyHomeState extends State<CampyHome> {
 
   /// Checks for a newer Android APK and prompts while the app is in use.
   Future<void> _checkForAppUpdate() async {
-    final info = await checkForAppUpdate();
-    if (info == null || !info.updateAvailable || !mounted) return;
-    await showAppUpdateDialog(context, info);
+    try {
+      final info = await checkForAppUpdate();
+      if (info == null || !info.updateAvailable || !mounted) return;
+      await showAppUpdateDialog(context, info);
+    } catch (error) {
+      debugPrint('Campy update check failed: $error');
+      if (mounted) {
+        showCampyToast(
+          context,
+          userFacingError(
+            error,
+            fallback: 'Could not check for updates. Please try again later.',
+          ),
+          isError: true,
+        );
+      }
+    }
+  }
+
+  Future<void> _openUpdateFromNotification() async {
+    try {
+      final info = await checkForAppUpdate();
+      if (!mounted) return;
+      if (info == null || !info.updateAvailable) {
+        showCampyToast(context, 'This Campy version is already up to date.');
+        return;
+      }
+      await Navigator.of(context).push<void>(
+        MaterialPageRoute<void>(
+          builder: (_) => AppUpdateDownloadPage(info: info),
+        ),
+      );
+    } catch (error) {
+      if (mounted) {
+        showCampyToast(
+          context,
+          userFacingError(
+            error,
+            fallback: 'Could not open the Campy update. Please try again.',
+          ),
+          isError: true,
+        );
+      }
+    }
   }
 
   /// Opens whatever a shared link pointed at, once the feed has loaded.
@@ -1419,6 +1615,7 @@ class _CampyHomeState extends State<CampyHome> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _searchController.dispose();
     _wantedSearchController.dispose();
     _chatSearchController.dispose();
@@ -1428,6 +1625,10 @@ class _CampyHomeState extends State<CampyHome> {
     unawaited(_chatMessageSubscription?.cancel());
     unawaited(_officialMessageSubscription?.cancel());
     unawaited(_linkSubscription?.cancel());
+    final presenceChannel = _onlinePresenceChannel;
+    if (presenceChannel != null) {
+      unawaited(_removeOnlinePresence(presenceChannel));
+    }
     super.dispose();
   }
 
@@ -2276,11 +2477,13 @@ class _CampyHomeState extends State<CampyHome> {
     );
   }
 
-  /// Loads the sponsored vendor rail for the home feed. Best-effort.
-  ///
-  /// Opens whatever an advertisement points to: the promoted listing when it
-  /// exists locally, otherwise a lightweight summary of the shop offer.
+  /// Opens the destination attached to a sponsored ad.
   void _openActiveAd(ActiveAd ad) {
+    final eventId = ad.eventId;
+    if (eventId != null) {
+      unawaited(_openEventAd(eventId));
+      return;
+    }
     final listingId = ad.listingId;
     if (listingId != null) {
       for (final listing in _listings) {
@@ -2292,7 +2495,41 @@ class _CampyHomeState extends State<CampyHome> {
       unawaited(_openListingById(listingId));
       return;
     }
+    if (ad.vendorId.isNotEmpty) {
+      _openStore(ad.vendorId);
+      return;
+    }
     _showMessage('${ad.shopName}: ${ad.title}');
+  }
+
+  Future<void> _openEventAd(String eventId) async {
+    final client = widget.client;
+    if (client == null) return;
+    try {
+      final event = await EventsService(client: client).eventById(eventId);
+      if (!mounted) return;
+      if (event == null) {
+        _showMessage('This event is no longer available.');
+        return;
+      }
+      await Navigator.of(context).push<void>(
+        MaterialPageRoute<void>(
+          builder: (_) => EventDetailPage(
+            client: client,
+            event: event,
+            onSignInRequired: _promptSignIn,
+          ),
+        ),
+      );
+    } catch (error) {
+      if (!mounted) return;
+      _showMessage(
+        userFacingError(
+          error,
+          fallback: 'Could not open this event. Please try again.',
+        ),
+      );
+    }
   }
 
   void _subscribeToNotifications(String userId) {
@@ -2337,22 +2574,17 @@ class _CampyHomeState extends State<CampyHome> {
         .listen(
           (messages) {
             if (!mounted || client.auth.currentUser?.id != userId) return;
-            final latest = <String, Map<String, dynamic>>{};
-            for (final message in messages) {
-              final conversationId = message['conversation_id'] as String?;
-              if (conversationId != null) {
-                latest.putIfAbsent(conversationId, () => message);
-              }
-            }
-            setState(() {
-              _latestChatMessages
-                ..clear()
-                ..addAll(latest);
-            });
+            final revision = ++_chatSnapshotRevision;
+            unawaited(_refreshLatestChatMessages(userId, messages, revision));
           },
           onError: (Object error, StackTrace stackTrace) {
             if (mounted && client.auth.currentUser?.id == userId) {
-              _showMessage('Could not refresh chat previews.');
+              _showMessage(
+                userFacingError(
+                  error,
+                  fallback: 'Could not refresh chat previews.',
+                ),
+              );
             }
           },
         );
@@ -2367,10 +2599,102 @@ class _CampyHomeState extends State<CampyHome> {
           (_) => unawaited(_refreshOfficialUnread(userId)),
           onError: (Object error, StackTrace stackTrace) {
             if (mounted && client.auth.currentUser?.id == userId) {
-              _showMessage('Could not refresh Campy Official unread messages.');
+              _showMessage(
+                userFacingError(
+                  error,
+                  fallback: 'Could not refresh Campy Official unread messages.',
+                ),
+              );
             }
           },
         );
+  }
+
+  Future<void> _refreshLatestChatMessages(
+    String userId,
+    List<Map<String, dynamic>> messages,
+    int revision,
+  ) async {
+    final messageIds = messages
+        .map((message) => message['id']?.toString())
+        .whereType<String>()
+        .toSet()
+        .toList(growable: false);
+    final hiddenIds = <String>{};
+    final client = widget.client;
+    if (client == null) return;
+    if (messageIds.isNotEmpty) {
+      try {
+        final rows = await client
+            .from('chat_message_hidden_for_users')
+            .select('message_id')
+            .eq('user_id', userId)
+            .order('created_at', ascending: false)
+            .limit(2000);
+        hiddenIds.addAll(
+          rows.map((row) => row['message_id'] as String).whereType<String>(),
+        );
+      } catch (error) {
+        final missingMigration =
+            error is PostgrestException &&
+            (error.code == '42P01' || error.code == 'PGRST205');
+        if (missingMigration) {
+          debugPrint('Chat controls migration is not available yet: $error');
+        } else if (mounted && client.auth.currentUser?.id == userId) {
+          _showMessage(
+            userFacingError(
+              error,
+              fallback: 'Could not refresh chat previews.',
+            ),
+          );
+        }
+      }
+    }
+    hiddenIds.addAll(_hiddenChatMessageIds);
+    if (!mounted ||
+        client.auth.currentUser?.id != userId ||
+        revision != _chatSnapshotRevision) {
+      return;
+    }
+    final latest = <String, Map<String, dynamic>>{};
+    for (final message in messages) {
+      final conversationId = message['conversation_id'] as String?;
+      if (conversationId != null &&
+          !hiddenIds.contains(message['id']?.toString())) {
+        latest.putIfAbsent(conversationId, () => message);
+      }
+    }
+    setState(() {
+      _hiddenChatMessageIds.addAll(hiddenIds);
+      _latestChatMessages
+        ..clear()
+        ..addAll(latest);
+    });
+  }
+
+  void _rememberHiddenChatMessage(String conversationId, String messageId) {
+    if (!mounted) return;
+    final latest = _latestChatMessages[conversationId];
+    final updatedThreads = _cachedChatThreads
+        .map((thread) {
+          if (thread['id'] == conversationId && latest?['id'] == messageId) {
+            return {
+              ...thread,
+              'last_message_preview': 'Message deleted for you',
+              'hidden_last_message_id': messageId,
+            };
+          }
+          return thread;
+        })
+        .toList(growable: false);
+    final userId = widget.client?.auth.currentUser?.id;
+    setState(() {
+      _hiddenChatMessageIds.add(messageId);
+      _cachedChatThreads = updatedThreads;
+    });
+    if (userId != null) {
+      unawaited(ChatOfflineCache.writeThreads(userId, updatedThreads));
+    }
   }
 
   Future<void> _refreshOfficialUnread(String userId) async {
@@ -2399,11 +2723,22 @@ class _CampyHomeState extends State<CampyHome> {
       });
     } on PostgrestException catch (error) {
       if (mounted && client.auth.currentUser?.id == userId) {
-        _showMessage(error.message, isError: true);
+        _showMessage(
+          userFacingError(
+            error,
+            fallback: 'Could not load Campy Official messages.',
+          ),
+          isError: true,
+        );
       }
-    } catch (_) {
+    } catch (error) {
       if (mounted && client.auth.currentUser?.id == userId) {
-        _showMessage('Could not load Campy Official unread messages.');
+        _showMessage(
+          userFacingError(
+            error,
+            fallback: 'Could not load Campy Official unread messages.',
+          ),
+        );
       }
     }
   }
@@ -2483,7 +2818,7 @@ class _CampyHomeState extends State<CampyHome> {
     }
   }
 
-  /// Product popularity leads the feed; campus distance breaks rating ties.
+  /// Campus proximity leads the feed; ratings break distance ties.
   List<_Listing> _arrangeFeed(List<_Listing> listings) {
     final origin = _myUniversityCenter;
     final myId = _myUniversityId;
@@ -2506,21 +2841,18 @@ class _CampyHomeState extends State<CampyHome> {
     }
 
     final ranked = [...listings]
-      ..sort((a, b) {
-        final reviewCount = b.ratingCount.compareTo(a.ratingCount);
-        if (reviewCount != 0) return reviewCount;
-        final average = b.ratingAvg.compareTo(a.ratingAvg);
-        if (average != 0) return average;
-
-        final left = kmOf(a);
-        final right = kmOf(b);
-        if (left != null && right != null && left != right) {
-          return left.compareTo(right);
-        }
-        if (left == null && right != null) return 1;
-        if (left != null && right == null) return -1;
-        return originalOrder[a.id]!.compareTo(originalOrder[b.id]!);
-      });
+      ..sort(
+        (a, b) => compareCampusFeedListings(
+          leftDistanceKm: kmOf(a),
+          rightDistanceKm: kmOf(b),
+          leftRatingCount: a.ratingCount,
+          rightRatingCount: b.ratingCount,
+          leftRatingAverage: a.ratingAvg,
+          rightRatingAverage: b.ratingAvg,
+          leftOriginalOrder: originalOrder[a.id]!,
+          rightOriginalOrder: originalOrder[b.id]!,
+        ),
+      );
 
     if (_campusFilter != 'Nearby campuses' ||
         (origin == null && myId == null)) {
@@ -2644,7 +2976,7 @@ class _CampyHomeState extends State<CampyHome> {
         try {
           final authors = await client
               .from('public_profiles')
-              .select('id,name,username,photo_url')
+              .select('id,name,username,photo_url,is_verified')
               .inFilter('id', authorIds);
           for (final author in authors) {
             final id = author['id'] as String?;
@@ -2662,6 +2994,8 @@ class _CampyHomeState extends State<CampyHome> {
           .toList();
       final myId = client.auth.currentUser?.id;
       final applicationCounts = <String, int>{};
+      final selectedCounts = <String, int>{};
+      final peopleNeededById = <String, int>{};
       final appliedByMeIds = <String>{};
       final ownedGigIds = <String>{};
       final likeCounts = <String, int>{};
@@ -2675,16 +3009,29 @@ class _CampyHomeState extends State<CampyHome> {
               .whereType<String>()
               .toList();
           if (gigIds.isNotEmpty) {
-            final applications = await client
-                .from('gig_applications')
-                .select('gig_post_id,applicant_id,status')
-                .inFilter('gig_post_id', gigIds);
-            for (final application in applications) {
-              final gigId = application['gig_post_id'] as String?;
-              if (gigId == null) continue;
-              applicationCounts[gigId] = (applicationCounts[gigId] ?? 0) + 1;
-              if (myId != null && application['applicant_id'] == myId) {
-                appliedByMeIds.add(gigId);
+            final summaries = await client.rpc(
+              'gig_application_summaries',
+              params: {'p_gig_post_ids': gigIds},
+            );
+            if (summaries is Map) {
+              for (final entry in summaries.entries) {
+                final gigId = entry.key.toString();
+                final summary = entry.value;
+                if (summary is! Map) continue;
+                final count = summary['application_count'];
+                final selected = summary['selected_count'];
+                final peopleNeeded = summary['people_needed'];
+                if (count is num) applicationCounts[gigId] = count.toInt();
+                if (selected is num) {
+                  selectedCounts[gigId] = selected.toInt();
+                }
+                if (peopleNeeded is num) {
+                  peopleNeededById[gigId] = peopleNeeded.toInt();
+                }
+                if (summary['applied_by_me'] == true) {
+                  appliedByMeIds.add(gigId);
+                }
+                if (summary['is_owner'] == true) ownedGigIds.add(gigId);
               }
             }
             for (final row in rows) {
@@ -2735,6 +3082,10 @@ class _CampyHomeState extends State<CampyHome> {
                 applicationCount: postId == null
                     ? 0
                     : applicationCounts[postId] ?? 0,
+                selectedCount: postId == null ? 0 : selectedCounts[postId] ?? 0,
+                peopleNeeded: postId == null
+                    ? 1
+                    : peopleNeededById[postId] ?? 1,
                 appliedByMe: postId != null && appliedByMeIds.contains(postId),
                 isGigOwner: postId != null && ownedGigIds.contains(postId),
               );
@@ -2795,6 +3146,8 @@ class _CampyHomeState extends State<CampyHome> {
     Map<String, int> commentCounts = const {},
     Set<String> likedIds = const {},
     int applicationCount = 0,
+    int selectedCount = 0,
+    int peopleNeeded = 1,
     bool appliedByMe = false,
     bool isGigOwner = false,
   }) {
@@ -2850,6 +3203,7 @@ class _CampyHomeState extends State<CampyHome> {
       authorId: authorId,
       authorName: author?['name'] as String?,
       authorUsername: author?['username'] as String?,
+      authorVerified: author?['is_verified'] as bool? ?? false,
       authorPhotoUrl: (photoPath == null || photoPath.isEmpty)
           ? null
           : _storage.publicUrl(photoPath),
@@ -2857,6 +3211,8 @@ class _CampyHomeState extends State<CampyHome> {
       createdAt: DateTime.tryParse(row['created_at'] as String? ?? ''),
       postType: row['post_type'] as String? ?? 'wanted',
       applicationCount: applicationCount,
+      selectedCount: selectedCount,
+      peopleNeeded: peopleNeeded,
       appliedByMe: appliedByMe,
       isGigOwner: isGigOwner,
       likeCount: likeCounts[postId] ?? 0,
@@ -3138,6 +3494,7 @@ class _CampyHomeState extends State<CampyHome> {
           'p_place_position': draft.placePosition,
           'p_place_note': draft.placeNote,
           'p_post_type': draft.postType,
+          'p_gig_people_needed': draft.gigPeopleNeeded,
         },
       );
       if (draft.placeId != null) unawaited(_recordPlaceUse(draft.placeId!));
@@ -3388,6 +3745,8 @@ class _CampyHomeState extends State<CampyHome> {
         onOpenListing: _openListingById,
         onOpenConversation: (conversationId) =>
             _openConversation(client, conversationId),
+        onOpenOfficialChannel: (messageId) =>
+            _openOfficialChannel(client, initialMessageId: messageId),
       ),
     );
   }
@@ -3461,8 +3820,12 @@ class _CampyHomeState extends State<CampyHome> {
           sellerNames: sellerNames,
         ),
       );
-    } catch (_) {
-      if (mounted) _showMessage('Could not open the listing.');
+    } catch (error) {
+      if (mounted) {
+        _showMessage(
+          userFacingError(error, fallback: 'Could not open the listing.'),
+        );
+      }
     }
   }
 
@@ -3657,34 +4020,48 @@ class _CampyHomeState extends State<CampyHome> {
     }
 
     final controller = TextEditingController(text: _myUsername ?? '');
+    String? usernameError;
     final value = await showDialog<String>(
       context: context,
-      builder: (context) => AlertDialog(
-        title: const Text('Your username'),
-        content: TextField(
-          controller: controller,
-          autofocus: true,
-          maxLength: 24,
-          textCapitalization: TextCapitalization.none,
-          autocorrect: false,
-          decoration: const InputDecoration(
-            labelText: 'Username',
-            prefixText: '@',
-            hintText: 'e.g. brian.kato',
-            helperText: 'Lowercase letters, numbers, periods, underscores.',
+      builder: (context) => StatefulBuilder(
+        builder: (context, setDialogState) => AlertDialog(
+          title: const Text('Your username'),
+          content: TextField(
+            controller: controller,
+            autofocus: true,
+            maxLength: 24,
+            textCapitalization: TextCapitalization.none,
+            autocorrect: false,
+            onChanged: (value) => setDialogState(
+              () => usernameError = usernameValidationError(value),
+            ),
+            decoration: InputDecoration(
+              labelText: 'Username',
+              prefixText: '@',
+              hintText: 'e.g. brian.kato',
+              helperText: 'Lowercase letters, numbers, periods, underscores.',
+              errorText: usernameError,
+            ),
           ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context),
+              child: const Text('Cancel'),
+            ),
+            FilledButton(
+              onPressed: () {
+                final value = normalizeUsername(controller.text);
+                usernameError = usernameValidationError(value);
+                if (usernameError != null) {
+                  setDialogState(() {});
+                  return;
+                }
+                Navigator.pop(context, value);
+              },
+              child: const Text('Save'),
+            ),
+          ],
         ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context),
-            child: const Text('Cancel'),
-          ),
-          FilledButton(
-            onPressed: () =>
-                Navigator.pop(context, normalizeUsername(controller.text)),
-            child: const Text('Save'),
-          ),
-        ],
       ),
     );
     controller.dispose();
@@ -3708,7 +4085,12 @@ class _CampyHomeState extends State<CampyHome> {
       });
       _showMessage('Username updated.');
     } on PostgrestException catch (error) {
-      if (mounted) _showMessage(error.message, isError: true);
+      if (mounted) {
+        _showMessage(
+          userFacingError(error, fallback: 'Could not update your username.'),
+          isError: true,
+        );
+      }
     } catch (_) {
       if (mounted) _showMessage('Could not update your username.');
     }
@@ -3854,7 +4236,7 @@ class _CampyHomeState extends State<CampyHome> {
             Navigator.of(context).pop();
             unawaited(_openAddAccount());
           },
-          onSignOut: () => widget.client?.auth.signOut(),
+          onSignOut: _signOut,
         ),
       ),
     );
@@ -3883,11 +4265,23 @@ class _CampyHomeState extends State<CampyHome> {
       // A saved session may expire or be revoked; fall back to sign-in.
     }
     if (!mounted) return;
+    final previousUserId = client.auth.currentUser?.id;
+    if (previousUserId != null) {
+      await CampyPush.unregisterToken(previousUserId);
+    }
     await client.auth.signOut();
     if (!mounted) return;
     setState(() => _selectedTab = 4);
     Navigator.of(context).pop();
     _openEmailAuth(initialEmail: email);
+  }
+
+  Future<void> _signOut() async {
+    final client = widget.client;
+    final userId = client?.auth.currentUser?.id;
+    if (client == null) return;
+    if (userId != null) await CampyPush.unregisterToken(userId);
+    await client.auth.signOut();
   }
 
   /// Opens the wallet: money earned across products, events, tutoring, rentals.
@@ -4040,7 +4434,6 @@ class _CampyHomeState extends State<CampyHome> {
               universityName: _myUniversityName,
               onSell: _openSellForm,
               onOpenWants: () => setState(() => _vendorCommunityView = true),
-              onPostGig: () => _openWantedForm(initialPostType: 'gig'),
             )
           : _buildWanted(),
       const SizedBox.shrink(),
@@ -4405,7 +4798,8 @@ class _CampyHomeState extends State<CampyHome> {
               ),
             ],
             const SizedBox(height: 16),
-            if (_selectedCategory == 'Events' && widget.client != null) ...[
+            if ((_selectedCategory == 'Events' || _selectedCategory == 'All') &&
+                widget.client != null) ...[
               HomeEventsRail(
                 client: widget.client!,
                 universityId: _myUniversityId,
@@ -4423,7 +4817,7 @@ class _CampyHomeState extends State<CampyHome> {
                   : 'Fresh in $_selectedCategory',
               action: 'Sort',
               onAction: () => _showMessage(
-                'Listings near your campus stay up top. Others are still in the feed.',
+                'Listings closest to your campus appear first. Others are still in the feed.',
               ),
             ),
             const SizedBox(height: 12),
@@ -4620,9 +5014,9 @@ class _CampyHomeState extends State<CampyHome> {
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        Text(
-                          name,
-                          overflow: TextOverflow.ellipsis,
+                        _VerifiedName(
+                          name: name,
+                          verified: post.authorVerified,
                           style: theme.textTheme.titleSmall?.copyWith(
                             fontWeight: FontWeight.w900,
                           ),
@@ -4689,7 +5083,7 @@ class _CampyHomeState extends State<CampyHome> {
                   if (post.isGig)
                     _iconLabel(
                       Icons.people_outline_rounded,
-                      '${post.applicationCount} ${post.applicationCount == 1 ? 'person' : 'people'} applied',
+                      '${post.applicationCount} applied · ${post.selectedCount}/${post.peopleNeeded} selected',
                     ),
                 ],
               ),
@@ -4801,8 +5195,9 @@ class _CampyHomeState extends State<CampyHome> {
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
-                            Text(
-                              name,
+                            _VerifiedName(
+                              name: name,
+                              verified: post.authorVerified,
                               style: theme.textTheme.titleMedium?.copyWith(
                                 fontWeight: FontWeight.w900,
                               ),
@@ -5050,30 +5445,128 @@ class _CampyHomeState extends State<CampyHome> {
       return;
     }
 
-    final index = _wantedPosts.indexWhere(
-      (candidate) => candidate.id == post.id,
-    );
-    if (index >= 0) {
-      setState(() {
-        _wantedPosts[index] = _wantedPosts[index].copyWith(
-          appliedByMe: true,
-          applicationCount: _wantedPosts[index].applicationCount + 1,
-        );
-      });
+    final formKey = GlobalKey<FormState>();
+    final nameController = TextEditingController();
+    final skillsController = TextEditingController();
+    final locationController = TextEditingController();
+    Map<String, String>? details;
+    try {
+      details = await showDialog<Map<String, String>>(
+        context: context,
+        builder: (dialogContext) => AlertDialog(
+          title: Text('Apply for ${post.title}'),
+          content: Form(
+            key: formKey,
+            child: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  TextFormField(
+                    controller: nameController,
+                    textCapitalization: TextCapitalization.words,
+                    maxLength: 100,
+                    decoration: const InputDecoration(
+                      labelText: 'Full name',
+                      counterText: '',
+                    ),
+                    validator: (value) =>
+                        (value == null || value.trim().isEmpty)
+                        ? 'Enter your full name.'
+                        : null,
+                  ),
+                  TextFormField(
+                    controller: skillsController,
+                    textCapitalization: TextCapitalization.sentences,
+                    maxLength: 1000,
+                    maxLines: 4,
+                    decoration: const InputDecoration(
+                      labelText: 'Skills or experience',
+                      alignLabelWithHint: true,
+                    ),
+                    validator: (value) =>
+                        (value == null || value.trim().isEmpty)
+                        ? 'Describe your relevant skills or experience.'
+                        : null,
+                  ),
+                  TextFormField(
+                    controller: locationController,
+                    textCapitalization: TextCapitalization.words,
+                    maxLength: 200,
+                    decoration: const InputDecoration(
+                      labelText: 'Location (optional)',
+                      counterText: '',
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(dialogContext),
+              child: const Text('Cancel'),
+            ),
+            FilledButton(
+              onPressed: () {
+                if (!formKey.currentState!.validate()) return;
+                Navigator.pop(dialogContext, {
+                  'name': nameController.text.trim(),
+                  'skills': skillsController.text.trim(),
+                  'location': locationController.text.trim(),
+                });
+              },
+              child: const Text('Submit application'),
+            ),
+          ],
+        ),
+      );
+    } finally {
+      nameController.dispose();
+      skillsController.dispose();
+      locationController.dispose();
     }
+    if (details == null || !mounted) return;
 
     try {
-      await client.rpc('apply_to_gig', params: {'p_gig_post_id': post.id});
+      final result = await client.rpc(
+        'apply_to_gig',
+        params: {
+          'p_gig_post_id': post.id,
+          'p_applicant_name': details['name'],
+          'p_applicant_skills': details['skills'],
+          'p_applicant_location': details['location']?.isEmpty == true
+              ? null
+              : details['location'],
+        },
+      );
+      if (result is Map && result['applied'] == false) {
+        await _loadWantedPosts();
+        if (mounted) {
+          _showMessage(
+            'This gig is full and is no longer accepting applications.',
+          );
+        }
+        return;
+      }
+      final index = _wantedPosts.indexWhere(
+        (candidate) => candidate.id == post.id,
+      );
+      if (index >= 0 && mounted) {
+        setState(() {
+          _wantedPosts[index] = _wantedPosts[index].copyWith(
+            appliedByMe: true,
+            applicationCount: _wantedPosts[index].applicationCount + 1,
+          );
+        });
+      }
       if (mounted) _showMessage('Application sent.');
     } on PostgrestException catch (error) {
-      if (index >= 0 && mounted) {
-        setState(() => _wantedPosts[index] = post);
+      if (mounted) {
+        _showMessage(
+          userFacingError(error, fallback: 'Could not apply for this gig.'),
+        );
       }
-      if (mounted) _showMessage(error.message);
     } catch (_) {
-      if (index >= 0 && mounted) {
-        setState(() => _wantedPosts[index] = post);
-      }
       if (mounted) _showMessage('Could not apply for this gig.');
     }
   }
@@ -5384,12 +5877,18 @@ class _CampyHomeState extends State<CampyHome> {
                       final latest =
                           _latestChatMessages[row['id'] as String? ?? ''];
                       final body = latest?['body']?.toString().trim() ?? '';
+                      final latestHidden =
+                          latest != null &&
+                          _hiddenChatMessageIds.contains(
+                            latest['id']?.toString(),
+                          );
                       return <String, dynamic>{
                         ...cached,
                         ...row,
                         if (latest != null) ...{
-                          'last_message_preview':
-                              latest['image_path'] != null && body.isEmpty
+                          'last_message_preview': latestHidden
+                              ? 'Message deleted for you'
+                              : latest['image_path'] != null && body.isEmpty
                               ? 'Photo'
                               : body.isEmpty
                               ? 'Order request'
@@ -5548,6 +6047,7 @@ class _CampyHomeState extends State<CampyHome> {
           onOpenProfile: (id) => unawaited(_openProfileById(id)),
           onOpenUsername: (username) =>
               unawaited(_openProfileByUsername(username)),
+          onMessageHidden: _rememberHiddenChatMessage,
         ),
       ),
     );
@@ -5568,9 +6068,19 @@ class _CampyHomeState extends State<CampyHome> {
           .eq('kind', 'new_message')
           .isFilter('read_at', null);
     } on PostgrestException catch (error) {
-      if (mounted) _showMessage(error.message, isError: true);
-    } catch (_) {
-      if (mounted) _showMessage('Could not mark this chat as read.');
+      if (mounted) {
+        _showMessage(
+          userFacingError(error, fallback: 'Could not mark this chat as read.'),
+          isError: true,
+        );
+      }
+    } catch (error) {
+      if (mounted) {
+        _showMessage(
+          userFacingError(error, fallback: 'Could not mark this chat as read.'),
+          isError: true,
+        );
+      }
     }
   }
 
@@ -5590,9 +6100,25 @@ class _CampyHomeState extends State<CampyHome> {
       await client.rpc('mark_campy_official_read');
       await _refreshOfficialUnread(userId);
     } on PostgrestException catch (error) {
-      if (mounted) _showMessage(error.message, isError: true);
-    } catch (_) {
-      if (mounted) _showMessage('Could not mark Campy Official as read.');
+      if (mounted) {
+        _showMessage(
+          userFacingError(
+            error,
+            fallback: 'Could not mark Campy Official as read.',
+          ),
+          isError: true,
+        );
+      }
+    } catch (error) {
+      if (mounted) {
+        _showMessage(
+          userFacingError(
+            error,
+            fallback: 'Could not mark Campy Official as read.',
+          ),
+          isError: true,
+        );
+      }
     }
   }
 
@@ -5671,8 +6197,13 @@ class _CampyHomeState extends State<CampyHome> {
     final peer = peerId == null ? null : _chatPeers[peerId];
     final conversationId = conversation['id'] as String? ?? '';
     final latest = _latestChatMessages[conversationId];
+    final latestHidden = latest != null
+        ? _hiddenChatMessageIds.contains(latest['id']?.toString())
+        : conversation['hidden_last_message_id'] != null;
     final body = latest?['body']?.toString().trim() ?? '';
-    final subtitle = latest == null
+    final subtitle = latestHidden
+        ? 'Message deleted for you'
+        : latest == null
         ? conversation['last_message_preview'] as String? ?? 'No messages yet'
         : (latest['image_path'] != null && body.isEmpty
               ? 'Photo'
@@ -6932,13 +7463,13 @@ class _ListingCardState extends State<_ListingCard> {
     final photos = listing.photoUrls;
     final isOnPromotion = listing.isOnPromotion;
     return Material(
-      color: isOnPromotion
-          ? const Color(0xFFFFF3E8)
-          : theme.colorScheme.surface,
+      color: isOnPromotion ? _promotionBackground : theme.colorScheme.surface,
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(12),
         side: BorderSide(
-          color: isOnPromotion ? const Color(0xFFFFB36B) : Colors.transparent,
+          color: isOnPromotion
+              ? _promotionGreen.withValues(alpha: 0.45)
+              : Colors.transparent,
         ),
       ),
       clipBehavior: Clip.antiAlias,
@@ -7180,7 +7711,7 @@ class _ListingCardState extends State<_ListingCard> {
                   Text(
                     listing.priceLabel,
                     style: TextStyle(
-                      color: isOnPromotion ? const Color(0xFFD84315) : _orange,
+                      color: isOnPromotion ? _promotionGreen : _orange,
                       fontWeight: FontWeight.w900,
                     ),
                   ),
@@ -7204,12 +7735,12 @@ class _SaleBadge extends StatelessWidget {
     padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
     decoration: BoxDecoration(
       gradient: const LinearGradient(
-        colors: [Color(0xFFFF7043), Color(0xFFE53935)],
+        colors: [Color(0xFF34A853), _promotionGreen],
       ),
       borderRadius: BorderRadius.circular(20),
       boxShadow: [
         BoxShadow(
-          color: const Color(0xFFE53935).withValues(alpha: 0.25),
+          color: _promotionGreen.withValues(alpha: 0.25),
           blurRadius: 8,
           offset: const Offset(0, 3),
         ),
@@ -7847,13 +8378,10 @@ class _ListingReviewsSectionState extends State<_ListingReviewsSection> {
           eligibilityMessage = 'This product is not available for reviews.';
         } else {
           try {
-            final ownReview = await client
-                .from('listing_reviews')
-                .select('id')
-                .eq('listing_id', widget.listingId)
-                .eq('reviewer_id', userId)
-                .maybeSingle();
-            if (ownReview != null) {
+            final ownReview = reviews.any(
+              (review) => review['reviewer_id'] == userId,
+            );
+            if (ownReview) {
               eligibilityMessage = "You've already reviewed this product.";
             } else {
               final completedDeals = await client
@@ -7869,9 +8397,12 @@ class _ListingReviewsSectionState extends State<_ListingReviewsSection> {
                   : 'Complete a purchase of this product to leave a review.';
             }
           } catch (error) {
-            eligibilityError =
-                'We could not check whether you can review this product. '
-                'Please try again.';
+            eligibilityError = userFacingError(
+              error,
+              fallback:
+                  'We could not check whether you can review this product. '
+                  'Please try again.',
+            );
           }
         }
       }
@@ -7889,8 +8420,10 @@ class _ListingReviewsSectionState extends State<_ListingReviewsSection> {
       if (!mounted) return;
       setState(() {
         _isLoading = false;
-        _reviewsError =
-            'Could not load product reviews. Check your connection and try again.';
+        _reviewsError = userFacingError(
+          error,
+          fallback: 'Could not load product reviews. Please try again.',
+        );
       });
     }
   }
@@ -7940,10 +8473,12 @@ class _ListingReviewsSectionState extends State<_ListingReviewsSection> {
       });
     } catch (error) {
       if (!mounted) return;
-      setState(
-        () => _submitError =
-            'Could not submit your review. Check your connection and try again.',
-      );
+      setState(() {
+        _submitError = userFacingError(
+          error,
+          fallback: 'Could not submit your review. Please try again.',
+        );
+      });
     } finally {
       if (mounted) setState(() => _isSubmitting = false);
     }
@@ -8273,6 +8808,7 @@ class _WantedComment {
     required this.authorName,
     required this.authorUsername,
     required this.authorId,
+    required this.authorVerified,
     required this.createdAt,
   });
 
@@ -8281,6 +8817,7 @@ class _WantedComment {
   final String? authorName;
   final String? authorUsername;
   final String? authorId;
+  final bool authorVerified;
   final DateTime? createdAt;
 }
 
@@ -8349,7 +8886,7 @@ class _WantedCommentsState extends State<_WantedComments> {
         try {
           final profiles = await widget.client
               .from('public_profiles')
-              .select('id,name,username')
+              .select('id,name,username,is_verified')
               .inFilter('id', authorIds);
           for (final profile in profiles) {
             final id = profile['id'] as String?;
@@ -8373,6 +8910,8 @@ class _WantedCommentsState extends State<_WantedComments> {
                 authorUsername:
                     authors[row['author_id']]?['username'] as String?,
                 authorId: row['author_id'] as String?,
+                authorVerified:
+                    authors[row['author_id']]?['is_verified'] as bool? ?? false,
                 createdAt: DateTime.tryParse(
                   row['created_at'] as String? ?? '',
                 ),
@@ -8509,12 +9048,13 @@ class _WantedCommentsState extends State<_WantedComments> {
                                     : () => widget.onOpenProfile(
                                         comment.authorId!,
                                       ),
-                                child: Text(
-                                  (comment.authorName?.trim().isNotEmpty ??
+                                child: _VerifiedName(
+                                  name:
+                                      (comment.authorName?.trim().isNotEmpty ??
                                           false)
                                       ? comment.authorName!.trim()
                                       : 'A student',
-                                  overflow: TextOverflow.ellipsis,
+                                  verified: comment.authorVerified,
                                   style: theme.textTheme.bodyMedium?.copyWith(
                                     fontWeight: FontWeight.w800,
                                   ),
@@ -8851,6 +9391,7 @@ class _ListingDraft {
     this.digitalFileBytes,
     this.digitalFileName,
     this.postType = 'wanted',
+    this.gigPeopleNeeded = 1,
   });
 
   final String title;
@@ -8882,6 +9423,7 @@ class _ListingDraft {
   /// For wanted posts: 'wanted' (looking for something) or 'gig' (offering a
   /// service).
   final String postType;
+  final int gigPeopleNeeded;
 }
 
 class _DraftForm extends StatefulWidget {
@@ -9312,6 +9854,7 @@ class _DraftFormState extends State<_DraftForm> {
       placeNote: note.isEmpty ? null : note,
       tutorCourse: _category == 'Tutoring' ? tutorCourse : null,
       postType: widget.showPostType ? _postType : 'wanted',
+      gigPeopleNeeded: _postType == 'gig' ? gigWorkers : 1,
     );
     if (widget.popOnSubmit) Navigator.pop(context);
     await widget.onSubmit(draft);
@@ -9876,11 +10419,13 @@ class _NotificationInbox extends StatefulWidget {
     required this.client,
     required this.onOpenListing,
     required this.onOpenConversation,
+    required this.onOpenOfficialChannel,
   });
 
   final SupabaseClient client;
   final ValueChanged<String> onOpenListing;
   final ValueChanged<String> onOpenConversation;
+  final ValueChanged<String?> onOpenOfficialChannel;
 
   @override
   State<_NotificationInbox> createState() => _NotificationInboxState();
@@ -9905,9 +10450,6 @@ class _NotificationInboxState extends State<_NotificationInbox> {
         )
         .eq('recipient_id', userId)
         .neq('kind', 'new_message')
-        .neq('kind', 'order_accepted')
-        .neq('kind', 'order_rejected')
-        .neq('kind', 'purchase_request')
         .order('created_at', ascending: false)
         .limit(50);
   }
@@ -9919,22 +10461,6 @@ class _NotificationInboxState extends State<_NotificationInbox> {
         .update({'read_at': DateTime.now().toUtc().toIso8601String()})
         .eq('id', notification['id']);
     if (mounted) setState(() => _notifications = _loadNotifications());
-  }
-
-  Future<void> _respond(Map<String, dynamic> notification, bool accept) async {
-    try {
-      await widget.client.rpc(
-        'respond_to_purchase_request',
-        params: {'p_deal_id': notification['deal_id'], 'p_accept': accept},
-      );
-      await _markRead(notification);
-    } on PostgrestException catch (error) {
-      if (mounted) {
-        ScaffoldMessenger.of(
-          context,
-        ).showSnackBar(SnackBar(content: Text(error.message)));
-      }
-    }
   }
 
   /// Opens the star-rating sheet for a completed order.
@@ -10039,16 +10565,30 @@ class _NotificationInboxState extends State<_NotificationInbox> {
   Future<void> _open(Map<String, dynamic> notification) async {
     final kind = notification['kind'] as String? ?? '';
     final conversationId = notification['conversation_id'] as String?;
+    final data = notification['data'];
+    final officialMessageId = data is Map
+        ? data['official_message_id']?.toString()
+        : null;
     final listingId =
         notification['listing_id'] as String? ??
-        (notification['data'] is Map
-            ? (notification['data'] as Map)['listing_id'] as String?
-            : null);
+        (data is Map ? data['listing_id'] as String? : null);
 
     await _markRead(notification);
     if (!mounted) return;
 
-    final opensChat = kind == 'order_accepted' || kind == 'new_message';
+    if (officialMessageId != null) {
+      Navigator.of(context).pop();
+      widget.onOpenOfficialChannel(officialMessageId);
+      return;
+    }
+
+    final opensChat =
+        kind == 'order_accepted' ||
+        kind == 'order_rejected' ||
+        kind == 'purchase_request' ||
+        kind == 'gig_application' ||
+        kind == 'new_message' ||
+        kind == 'mention_message';
     if (opensChat && conversationId != null) {
       Navigator.of(context).pop();
       widget.onOpenConversation(conversationId);
@@ -10060,7 +10600,10 @@ class _NotificationInboxState extends State<_NotificationInbox> {
 
   IconData _icon(String kind) => switch (kind) {
     'campy_announcement' => Icons.campaign_rounded,
+    'campy_official_message' => Icons.campaign_rounded,
     'new_message' => Icons.chat_bubble_outline_rounded,
+    'gig_application' => Icons.work_outline_rounded,
+    'purchase_request' => Icons.shopping_bag_outlined,
     'tutor_available' => Icons.school_outlined,
     'new_listing' => Icons.storefront_outlined,
     'order_accepted' => Icons.check_circle_outline_rounded,
@@ -10106,7 +10649,6 @@ class _NotificationInboxState extends State<_NotificationInbox> {
                     final notification = notifications[index];
                     final kind = notification['kind'] as String? ?? '';
                     final isSupport = kind == 'campy_announcement';
-                    final isPurchase = kind == 'purchase_request';
                     return ListTile(
                       contentPadding: const EdgeInsets.symmetric(vertical: 6),
                       leading: isSupport
@@ -10141,28 +10683,8 @@ class _NotificationInboxState extends State<_NotificationInbox> {
                         ],
                       ),
                       subtitle: Text(notification['body'] as String? ?? ''),
-                      onTap: isPurchase ? null : () => _open(notification),
-                      trailing: isPurchase
-                          ? Wrap(
-                              spacing: 4,
-                              children: [
-                                IconButton(
-                                  tooltip: 'Accept order',
-                                  onPressed: () => _respond(notification, true),
-                                  icon: const Icon(
-                                    Icons.check_circle_outline_rounded,
-                                    color: _teal,
-                                  ),
-                                ),
-                                IconButton(
-                                  tooltip: 'Decline order',
-                                  onPressed: () =>
-                                      _respond(notification, false),
-                                  icon: const Icon(Icons.cancel_outlined),
-                                ),
-                              ],
-                            )
-                          : kind == 'order_completed'
+                      onTap: () => _open(notification),
+                      trailing: kind == 'order_completed'
                           ? TextButton(
                               onPressed: () => _rate(notification),
                               child: const Text('Rate'),
@@ -10563,6 +11085,7 @@ class _ChatPage extends StatefulWidget {
     this.initialMessageId,
     this.onOpenProfile,
     this.onOpenUsername,
+    this.onMessageHidden,
     this.isOfficialInbox = false,
   });
 
@@ -10578,6 +11101,7 @@ class _ChatPage extends StatefulWidget {
   /// Opens the other member's public profile when the header is tapped.
   final void Function(String userId)? onOpenProfile;
   final ValueChanged<String>? onOpenUsername;
+  final void Function(String conversationId, String messageId)? onMessageHidden;
 
   @override
   State<_ChatPage> createState() => _ChatPageState();
@@ -10590,8 +11114,13 @@ class _ChatPageState extends State<_ChatPage> with WidgetsBindingObserver {
   late final StreamSubscription<AuthState>? _authSubscription;
 
   _ChatPeer? _peer;
+  RealtimeChannel? _presenceChannel;
+  bool _peerOnline = false;
   final Map<String, _ChatPeer> _messageSenders = {};
   final Map<String, GlobalKey> _messageKeys = {};
+  final Set<String> _hiddenMessageIds = {};
+  final Set<String> _workingApplicationIds = {};
+  final Set<String> _markingReadIds = {};
   List<Map<String, dynamic>> _cachedMessages = const [];
   List<Map<String, dynamic>> _pendingMessages = const [];
   String? _listingTitle;
@@ -10689,6 +11218,9 @@ class _ChatPageState extends State<_ChatPage> with WidgetsBindingObserver {
       }
     });
     unawaited(_loadOfflineMessages());
+    if (!widget.isOfficialInbox) {
+      unawaited(_loadHiddenMessageIds());
+    }
     unawaited(_loadHeader());
   }
 
@@ -10696,6 +11228,10 @@ class _ChatPageState extends State<_ChatPage> with WidgetsBindingObserver {
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     unawaited(_authSubscription?.cancel());
+    final presenceChannel = _presenceChannel;
+    if (presenceChannel != null) {
+      unawaited(widget.client.removeChannel(presenceChannel));
+    }
     _messageController.dispose();
     _scrollController.dispose();
     super.dispose();
@@ -10705,6 +11241,68 @@ class _ChatPageState extends State<_ChatPage> with WidgetsBindingObserver {
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
       unawaited(_flushPendingMessages());
+    }
+  }
+
+  Future<void> _loadHiddenMessageIds() async {
+    try {
+      final rows = await widget.client
+          .from('chat_message_hidden_for_users')
+          .select('message_id')
+          .eq('user_id', _myId)
+          .eq('conversation_id', widget.conversationId);
+      if (!mounted) return;
+      setState(() {
+        _hiddenMessageIds.addAll(
+          rows.map((row) => row['message_id'] as String).whereType<String>(),
+        );
+      });
+    } catch (error) {
+      debugPrint('Could not load hidden chat messages: $error');
+    }
+  }
+
+  void _startPresence() {
+    if (_myId.isEmpty || widget.isOfficialInbox) return;
+    final peerId = _peer?.id;
+    if (peerId == null) return;
+    final channel = widget.client.channel(
+      'campy-user-presence:$peerId',
+      opts: RealtimeChannelConfig(private: true, key: _myId),
+    );
+    _presenceChannel = channel;
+    channel
+      ..onPresenceSync((_) => _refreshPeerPresence())
+      ..onPresenceJoin((_) => _refreshPeerPresence())
+      ..onPresenceLeave((_) => _refreshPeerPresence())
+      ..subscribe((status, error) {
+        if (status == RealtimeSubscribeStatus.subscribed) {
+          _refreshPeerPresence();
+        } else if (status == RealtimeSubscribeStatus.channelError ||
+            status == RealtimeSubscribeStatus.closed ||
+            status == RealtimeSubscribeStatus.timedOut) {
+          if (error != null) {
+            debugPrint('Chat presence is unavailable: $error');
+          }
+          _setPeerOnline(false);
+        }
+      });
+  }
+
+  void _refreshPeerPresence() {
+    final peerId = _peer?.id;
+    final online =
+        peerId != null &&
+        (_presenceChannel?.presenceState().any(
+              (state) => state.key == peerId,
+            ) ??
+            false);
+    _setPeerOnline(online);
+  }
+
+  void _setPeerOnline(bool online) {
+    if (mounted && _peerOnline != online) {
+      setState(() => _peerOnline = online);
     }
   }
 
@@ -10734,7 +11332,10 @@ class _ChatPageState extends State<_ChatPage> with WidgetsBindingObserver {
             .select('id,name,photo_url,is_verified,is_system_account')
             .eq('id', otherId)
             .maybeSingle();
-        if (mounted) setState(() => _peer = _peerFromRow(otherId, profile));
+        if (mounted) {
+          setState(() => _peer = _peerFromRow(otherId, profile));
+          _startPresence();
+        }
       }
       final listingId = conversation['listing_id'] as String?;
       if (listingId != null) {
@@ -10797,9 +11398,14 @@ class _ChatPageState extends State<_ChatPage> with WidgetsBindingObserver {
   }
 
   Future<void> _cacheMessages(List<Map<String, dynamic>> messages) async {
-    await _loadMessageSenders(messages);
+    final visibleMessages = messages
+        .where(
+          (message) => !_hiddenMessageIds.contains(message['id']?.toString()),
+        )
+        .toList(growable: false);
+    await _loadMessageSenders(visibleMessages);
     final enriched = <Map<String, dynamic>>[];
-    for (final message in messages) {
+    for (final message in visibleMessages) {
       final sender = _messageSenders[message['sender_id']];
       final row = <String, dynamic>{
         ...message,
@@ -10830,6 +11436,67 @@ class _ChatPageState extends State<_ChatPage> with WidgetsBindingObserver {
     if (mounted) setState(() => _cachedMessages = enriched);
   }
 
+  Future<void> _markIncomingMessagesRead(
+    List<Map<String, dynamic>> messages,
+  ) async {
+    if (widget.isOfficialInbox) return;
+    for (final message in messages) {
+      final id = message['id']?.toString();
+      if (id == null ||
+          id.isEmpty ||
+          message['sender_id'] == _myId ||
+          message['read_at'] != null ||
+          !_markingReadIds.add(id)) {
+        continue;
+      }
+      try {
+        await widget.client
+            .from('messages')
+            .update({'read_at': DateTime.now().toUtc().toIso8601String()})
+            .eq('id', id)
+            .isFilter('read_at', null);
+      } catch (error) {
+        debugPrint('Could not mark chat message as read: $error');
+      } finally {
+        _markingReadIds.remove(id);
+      }
+    }
+  }
+
+  Future<void> _saveChatImage(String bucket, String path) async {
+    if (kIsWeb) {
+      showCampyToast(context, 'Saving chat images is available on your phone.');
+      return;
+    }
+    try {
+      final permission = await PhotoManager.requestPermissionExtend();
+      if (!permission.hasAccess) {
+        if (mounted) {
+          showCampyToast(
+            context,
+            'Allow photo access to save this image.',
+            isError: true,
+          );
+        }
+        return;
+      }
+      final bytes = await widget.client.storage.from(bucket).download(path);
+      await PhotoManager.editor.saveImage(
+        bytes,
+        filename: 'campy_chat_${DateTime.now().millisecondsSinceEpoch}.jpg',
+      );
+      if (mounted) showCampyToast(context, 'Image saved to your gallery.');
+    } catch (error) {
+      if (mounted) {
+        showCampyToast(
+          context,
+          userFacingError(error, fallback: 'Could not save this image.'),
+          isError: true,
+        );
+      }
+    }
+  }
+
   Future<void> _insertMessage({
     required String body,
     required String? imagePath,
@@ -10838,9 +11505,9 @@ class _ChatPageState extends State<_ChatPage> with WidgetsBindingObserver {
       'sender_id': _myId,
       'body': body.isEmpty ? null : body,
       'image_path': imagePath,
-      'image_bucket': imagePath == null
-          ? StorageService.bucket
-          : _chatImageBucket,
+      'image_bucket': widget.isOfficialInbox || imagePath != null
+          ? _chatImageBucket
+          : StorageService.bucket,
     };
     if (widget.isOfficialInbox) {
       await widget.client.from('campy_official_messages').insert(values);
@@ -10877,16 +11544,22 @@ class _ChatPageState extends State<_ChatPage> with WidgetsBindingObserver {
       await _insertMessage(body: body, imagePath: null);
       _messageController.clear();
       _scrollToBottom();
-    } on PostgrestException catch (error) {
-      if (mounted) {
-        showCampyToast(context, error.message, isError: true);
+    } catch (error) {
+      if (!isNetworkError(error)) {
+        if (mounted) {
+          showCampyToast(
+            context,
+            userFacingError(error, fallback: 'Could not send this message.'),
+            isError: true,
+          );
+        }
+        return;
       }
-    } catch (_) {
       await _queueOfflineMessage(body);
       if (mounted) {
         showCampyToast(
           context,
-          'Offline: message saved and will retry when you reconnect.',
+          'No internet connection. Message saved and will retry when you reconnect.',
         );
       }
     } finally {
@@ -10946,17 +11619,20 @@ class _ChatPageState extends State<_ChatPage> with WidgetsBindingObserver {
     try {
       final photo = await ImagePicker().pickImage(
         source: source,
-        maxWidth: 1600,
-        maxHeight: 1600,
-        imageQuality: 82,
+        maxWidth: 1280,
+        maxHeight: 1280,
+        imageQuality: 72,
       );
       if (photo == null || !mounted) return;
       await _uploadAndSendPhoto(await photo.readAsBytes());
-    } catch (_) {
+    } catch (error) {
       if (mounted) {
         showCampyToast(
           context,
-          'Could not send the photo. Check your connection and try again.',
+          userFacingError(
+            error,
+            fallback: 'Could not send the photo. Please try again.',
+          ),
           isError: true,
         );
       }
@@ -10967,7 +11643,7 @@ class _ChatPageState extends State<_ChatPage> with WidgetsBindingObserver {
     if (_myId.isEmpty || _sending) return;
     try {
       final bytes = await asset.thumbnailDataWithSize(
-        const ThumbnailSize(1600, 1600),
+        const ThumbnailSize(1280, 1280),
       );
       if (bytes == null) {
         if (mounted) showCampyToast(context, 'That photo is unavailable.');
@@ -11016,18 +11692,169 @@ class _ChatPageState extends State<_ChatPage> with WidgetsBindingObserver {
       }
       _messageController.clear();
       _scrollToBottom();
-    } on PostgrestException catch (error) {
-      if (mounted) showCampyToast(context, error.message, isError: true);
-    } catch (_) {
+    } catch (error) {
       if (mounted) {
         showCampyToast(
           context,
-          'Could not send the photo. Check your connection and try again.',
+          userFacingError(
+            error,
+            fallback: 'Could not send the photo. Please try again.',
+          ),
           isError: true,
         );
       }
     } finally {
       if (mounted) setState(() => _sending = false);
+    }
+  }
+
+  Future<void> _showMessageActions(Map<String, dynamic> message) async {
+    final own = message['sender_id'] == _myId;
+    final action = await showModalBottomSheet<String>(
+      context: context,
+      showDragHandle: true,
+      builder: (context) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            ListTile(
+              leading: const Icon(Icons.delete_outline_rounded),
+              title: const Text('Delete for me'),
+              onTap: () => Navigator.pop(context, 'for_me'),
+            ),
+            if (own)
+              ListTile(
+                leading: const Icon(Icons.delete_forever_outlined),
+                title: const Text('Delete for everyone'),
+                onTap: () => Navigator.pop(context, 'for_everyone'),
+              ),
+          ],
+        ),
+      ),
+    );
+    if (action == 'for_me') {
+      await _hideMessageForMe(message);
+      return;
+    }
+    if (action != 'for_everyone' || !mounted) return;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Delete for everyone?'),
+        content: const Text(
+          'This message will be removed for everyone in the conversation.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('Delete'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed == true) await _deleteMessageForEveryone(message);
+  }
+
+  Future<void> _hideMessageForMe(Map<String, dynamic> message) async {
+    final messageId = message['id']?.toString();
+    if (messageId == null || messageId.isEmpty || _myId.isEmpty) return;
+    try {
+      await widget.client
+          .from('chat_message_hidden_for_users')
+          .upsert(
+            {
+              'user_id': _myId,
+              'message_id': messageId,
+              'conversation_id': widget.conversationId,
+            },
+            onConflict: 'user_id,message_id',
+            ignoreDuplicates: true,
+          );
+      final cached = _cachedMessages
+          .where((row) => row['id']?.toString() != messageId)
+          .toList(growable: false);
+      if (mounted) {
+        setState(() {
+          _hiddenMessageIds.add(messageId);
+          _cachedMessages = cached;
+        });
+        widget.onMessageHidden?.call(widget.conversationId, messageId);
+      }
+      await ChatOfflineCache.writeMessages(
+        _accountId,
+        widget.conversationId,
+        cached,
+      );
+    } catch (error) {
+      if (mounted) {
+        showCampyToast(
+          context,
+          userFacingError(error, fallback: 'Could not delete this message.'),
+          isError: true,
+        );
+      }
+    }
+  }
+
+  Future<void> _deleteMessageForEveryone(Map<String, dynamic> message) async {
+    final messageId = message['id']?.toString();
+    if (messageId == null || messageId.isEmpty) return;
+    try {
+      await widget.client.rpc(
+        'delete_chat_message_for_everyone',
+        params: {'p_message_id': messageId},
+      );
+      final deletedAt = DateTime.now().toUtc().toIso8601String();
+      final cached = _cachedMessages
+          .map((row) {
+            if (row['id']?.toString() != messageId) return row;
+            return {
+              ...row,
+              'body': 'This message was deleted',
+              'image_path': null,
+              'kind': 'text',
+              'deleted_at': deletedAt,
+            };
+          })
+          .toList(growable: false);
+      if (mounted) {
+        setState(() => _cachedMessages = cached);
+        showCampyToast(context, 'Message deleted for everyone.');
+      }
+      await ChatOfflineCache.writeMessages(
+        _accountId,
+        widget.conversationId,
+        cached,
+      );
+      final path = message['image_path'] as String?;
+      if (path != null && path.isNotEmpty) {
+        try {
+          await widget.client.storage
+              .from(message['image_bucket']?.toString() ?? _chatImageBucket)
+              .remove([path]);
+        } catch (error) {
+          debugPrint('Could not remove deleted chat image: $error');
+          if (mounted) {
+            showCampyToast(
+              context,
+              'Message deleted, but its image could not be removed from storage.',
+              isError: true,
+            );
+          }
+        }
+      }
+    } catch (error) {
+      if (mounted) {
+        showCampyToast(
+          context,
+          userFacingError(error, fallback: 'Could not delete this message.'),
+          isError: true,
+        );
+      }
     }
   }
 
@@ -11041,12 +11868,80 @@ class _ChatPageState extends State<_ChatPage> with WidgetsBindingObserver {
         showCampyToast(context, accept ? 'Order approved.' : 'Order declined.');
       }
     } on PostgrestException catch (error) {
-      if (mounted) showCampyToast(context, error.message, isError: true);
+      if (mounted) {
+        showCampyToast(
+          context,
+          userFacingError(error, fallback: 'Could not update the order.'),
+          isError: true,
+        );
+      }
     } catch (_) {
       if (mounted) {
         showCampyToast(context, 'Could not update the order.', isError: true);
       }
     }
+  }
+
+  Future<void> _reviewGigApplication(String applicationId, bool approve) async {
+    if (_workingApplicationIds.contains(applicationId)) return;
+    setState(() => _workingApplicationIds.add(applicationId));
+    try {
+      final result = await widget.client.rpc(
+        'review_gig_application',
+        params: {
+          'p_application_id': applicationId,
+          'p_decision': approve ? 'approve' : 'reject',
+        },
+      );
+      if (!mounted) return;
+      final closed = result is Map && result['closed'] == true;
+      final decision = result is Map ? result['decision']?.toString() : null;
+      showCampyToast(
+        context,
+        decision == 'rejected'
+            ? 'The gig is full; this application was declined.'
+            : approve
+            ? (closed
+                  ? 'Applicant selected. The gig is full and remaining applications were declined.'
+                  : 'Applicant selected.')
+            : 'Application declined.',
+      );
+    } on PostgrestException catch (error) {
+      if (mounted) {
+        showCampyToast(
+          context,
+          userFacingError(
+            error,
+            fallback: 'Could not review this application.',
+          ),
+          isError: true,
+        );
+      }
+    } catch (_) {
+      if (mounted) {
+        showCampyToast(
+          context,
+          'Could not review this application.',
+          isError: true,
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _workingApplicationIds.remove(applicationId));
+    }
+  }
+
+  void _openActionConversation(String conversationId) {
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => _ChatPage(
+          client: widget.client,
+          conversationId: conversationId,
+          onOpenProfile: widget.onOpenProfile,
+          onOpenUsername: widget.onOpenUsername,
+          onMessageHidden: widget.onMessageHidden,
+        ),
+      ),
+    );
   }
 
   void _scrollToBottom({bool animate = true}) {
@@ -11214,9 +12109,15 @@ class _ChatPageState extends State<_ChatPage> with WidgetsBindingObserver {
                       List<Map<String, dynamic>> live = [
                         ...(snapshot.data ?? const <Map<String, dynamic>>[]),
                       ];
+                      if (snapshot.hasData) {
+                        unawaited(_markIncomingMessagesRead(live));
+                      }
                       if (live.isNotEmpty) {
                         final signature = live
-                            .map((message) => message['id']?.toString() ?? '')
+                            .map(
+                              (message) =>
+                                  '${message['id']}:${message['read_at']}:${message['deleted_at']}',
+                            )
                             .join(',');
                         if (signature != _lastCachedMessageSignature) {
                           _lastCachedMessageSignature = signature;
@@ -11228,7 +12129,11 @@ class _ChatPageState extends State<_ChatPage> with WidgetsBindingObserver {
                       }
                       final messages =
                           [
-                            ...live,
+                            ...live.where(
+                              (message) => !_hiddenMessageIds.contains(
+                                message['id']?.toString(),
+                              ),
+                            ),
                             ..._pendingMessages.where(
                               (pending) => !live.any(
                                 (message) => message['id'] == pending['id'],
@@ -11291,39 +12196,81 @@ class _ChatPageState extends State<_ChatPage> with WidgetsBindingObserver {
                           final isMentioned =
                               mentionedIds is List &&
                               mentionedIds.any((id) => id.toString() == _myId);
+                          final deleted = message['deleted_at'] != null;
+                          final imagePath = deleted
+                              ? null
+                              : message['image_path']?.toString();
                           return KeyedSubtree(
                             key: _messageKeys.putIfAbsent(
                               keyId,
                               () => GlobalKey(),
                             ),
-                            child: _ChatBubble(
-                              client: widget.client,
-                              own: own,
-                              text: message['body']?.toString() ?? '',
-                              imagePath: message['image_path']?.toString(),
-                              imageBucket:
-                                  message['image_bucket']?.toString() ??
-                                  StorageService.bucket,
-                              cachedImageUrl: message['image_cache_url']
-                                  ?.toString(),
-                              sender: senderId == null
+                            child: GestureDetector(
+                              onLongPress:
+                                  messageId.isEmpty ||
+                                      message['pending'] == true ||
+                                      deleted ||
+                                      widget.isOfficialInbox
                                   ? null
-                                  : _messageSenders[senderId],
-                              onOpenProfile: senderId == null
-                                  ? null
-                                  : () => widget.onOpenProfile?.call(senderId),
-                              onOpenUsername: widget.onOpenUsername,
-                              pending: message['pending'] == true,
-                              showTail: startsGroup,
-                              endsGroup: endsGroup,
-                              kind: message['kind']?.toString() ?? 'text',
-                              dealId: message['deal_id']?.toString(),
-                              onRespond: _respondToOrder,
-                              isMentioned: isMentioned,
-                              onMentionJump: isMentioned
-                                  ? () => _scrollToMessage(messages, messageId)
-                                  : null,
-                              highlighted: _highlightedMessageId == messageId,
+                                  : () => _showMessageActions(message),
+                              child: _ChatBubble(
+                                client: widget.client,
+                                own: own,
+                                text: deleted
+                                    ? 'This message was deleted'
+                                    : message['body']?.toString() ?? '',
+                                createdAt: _chatTime(message['created_at']),
+                                imagePath: imagePath,
+                                imageBucket:
+                                    message['image_bucket']?.toString() ??
+                                    StorageService.bucket,
+                                cachedImageUrl: message['image_cache_url']
+                                    ?.toString(),
+                                onSaveImage: imagePath == null
+                                    ? null
+                                    : () => _saveChatImage(
+                                        message['image_bucket']?.toString() ??
+                                            StorageService.bucket,
+                                        imagePath,
+                                      ),
+                                sender: senderId == null
+                                    ? null
+                                    : _messageSenders[senderId],
+                                onOpenProfile: senderId == null
+                                    ? null
+                                    : () =>
+                                          widget.onOpenProfile?.call(senderId),
+                                onOpenUsername: widget.onOpenUsername,
+                                pending: message['pending'] == true,
+                                delivered: own && _peerOnline,
+                                read: own && message['read_at'] != null,
+                                showTail: startsGroup,
+                                endsGroup: endsGroup,
+                                kind: deleted
+                                    ? 'text'
+                                    : message['kind']?.toString() ?? 'text',
+                                dealId: message['deal_id']?.toString(),
+                                onRespond: _respondToOrder,
+                                gigApplicationId: message['gig_application_id']
+                                    ?.toString(),
+                                onReviewGigApplication: _reviewGigApplication,
+                                reviewingApplication: _workingApplicationIds
+                                    .contains(
+                                      message['gig_application_id']?.toString(),
+                                    ),
+                                actionConversationId:
+                                    message['action_conversation_id']
+                                        ?.toString(),
+                                onOpenActionConversation:
+                                    _openActionConversation,
+                                isMentioned: isMentioned,
+                                onMentionJump: isMentioned
+                                    ? () =>
+                                          _scrollToMessage(messages, messageId)
+                                    : null,
+                                highlighted: _highlightedMessageId == messageId,
+                                deleted: deleted,
+                              ),
                             ),
                           );
                         },
@@ -11758,16 +12705,26 @@ class _ChatBubble extends StatelessWidget {
     required this.text,
     required this.showTail,
     required this.endsGroup,
+    this.createdAt,
     this.imagePath,
     this.imageBucket = StorageService.bucket,
     this.cachedImageUrl,
+    this.onSaveImage,
     this.sender,
     this.onOpenProfile,
     this.onOpenUsername,
     this.pending = false,
+    this.delivered = false,
+    this.read = false,
+    this.deleted = false,
     this.kind = 'text',
     this.dealId,
     this.onRespond,
+    this.gigApplicationId,
+    this.onReviewGigApplication,
+    this.reviewingApplication = false,
+    this.actionConversationId,
+    this.onOpenActionConversation,
     this.isMentioned = false,
     this.onMentionJump,
     this.highlighted = false,
@@ -11778,16 +12735,27 @@ class _ChatBubble extends StatelessWidget {
   final String text;
   final bool showTail;
   final bool endsGroup;
+  final DateTime? createdAt;
   final String? imagePath;
   final String imageBucket;
   final String? cachedImageUrl;
+  final VoidCallback? onSaveImage;
   final _ChatPeer? sender;
   final VoidCallback? onOpenProfile;
   final ValueChanged<String>? onOpenUsername;
   final bool pending;
+  final bool delivered;
+  final bool read;
+  final bool deleted;
   final String kind;
   final String? dealId;
   final Future<void> Function(String dealId, bool accept)? onRespond;
+  final String? gigApplicationId;
+  final Future<void> Function(String applicationId, bool approve)?
+  onReviewGigApplication;
+  final bool reviewingApplication;
+  final String? actionConversationId;
+  final ValueChanged<String>? onOpenActionConversation;
   final bool isMentioned;
   final VoidCallback? onMentionJump;
   final bool highlighted;
@@ -11800,6 +12768,13 @@ class _ChatBubble extends StatelessWidget {
     final textColor = own ? scheme.onPrimaryContainer : scheme.onSurface;
     final maxWidth = MediaQuery.sizeOf(context).width * 0.74;
     final hasText = text.trim().isNotEmpty;
+    final timeLabel = createdAt == null
+        ? null
+        : MaterialLocalizations.of(context).formatTimeOfDay(
+            TimeOfDay.fromDateTime(createdAt!.toLocal()),
+            alwaysUse24HourFormat: MediaQuery.of(context).alwaysUse24HourFormat,
+          );
+    final showStatus = own && !pending && (hasText || imagePath != null);
 
     return Align(
       alignment: own ? Alignment.centerRight : Alignment.centerLeft,
@@ -11865,12 +12840,40 @@ class _ChatBubble extends StatelessWidget {
                   if (imagePath != null) ...[
                     ClipRRect(
                       borderRadius: BorderRadius.circular(10),
-                      child: _ChatMessageImage(
-                        client: client,
-                        bucket: imageBucket,
-                        path: imagePath!,
-                        cachedUrl: cachedImageUrl,
-                        width: 190,
+                      child: Stack(
+                        children: [
+                          _ChatMessageImage(
+                            client: client,
+                            bucket: imageBucket,
+                            path: imagePath!,
+                            cachedUrl: cachedImageUrl,
+                            width: 190,
+                          ),
+                          if (onSaveImage != null)
+                            Positioned(
+                              right: 6,
+                              bottom: 6,
+                              child: Material(
+                                color: Colors.black54,
+                                shape: const CircleBorder(),
+                                child: IconButton(
+                                  tooltip: 'Save image to device',
+                                  visualDensity: VisualDensity.compact,
+                                  constraints: const BoxConstraints.tightFor(
+                                    width: 36,
+                                    height: 36,
+                                  ),
+                                  padding: EdgeInsets.zero,
+                                  onPressed: onSaveImage,
+                                  icon: const Icon(
+                                    Icons.download_rounded,
+                                    color: Colors.white,
+                                    size: 19,
+                                  ),
+                                ),
+                              ),
+                            ),
+                        ],
                       ),
                     ),
                     if (hasText) const SizedBox(height: 6),
@@ -11885,11 +12888,23 @@ class _ChatBubble extends StatelessWidget {
                     ),
                     if (hasText) const SizedBox(height: 4),
                   ],
+                  if (kind == 'gig_application' && !own)
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 6),
+                      child: Text(
+                        'Gig application',
+                        style: theme.textTheme.labelLarge?.copyWith(
+                          color: _teal,
+                          fontWeight: FontWeight.w900,
+                        ),
+                      ),
+                    ),
                   if (hasText)
                     InteractiveText(
                       text: text,
                       style: theme.textTheme.bodyLarge?.copyWith(
                         color: textColor,
+                        fontStyle: deleted ? FontStyle.italic : null,
                       ),
                       onOpenLink: (url) =>
                           unawaited(_openExternalLink(context, url)),
@@ -11932,6 +12947,81 @@ class _ChatBubble extends StatelessWidget {
                       ],
                     ),
                   ],
+                  if (kind == 'gig_application' &&
+                      !own &&
+                      gigApplicationId != null) ...[
+                    const SizedBox(height: 10),
+                    Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        FilledButton.tonalIcon(
+                          onPressed: reviewingApplication
+                              ? null
+                              : () => onReviewGigApplication?.call(
+                                  gigApplicationId!,
+                                  true,
+                                ),
+                          icon: const Icon(Icons.check_rounded, size: 18),
+                          label: const Text('Approve'),
+                        ),
+                        const SizedBox(width: 6),
+                        OutlinedButton(
+                          onPressed: reviewingApplication
+                              ? null
+                              : () => onReviewGigApplication?.call(
+                                  gigApplicationId!,
+                                  false,
+                                ),
+                          child: const Text('Reject'),
+                        ),
+                      ],
+                    ),
+                  ],
+                  if (kind == 'gig_selected' &&
+                      actionConversationId != null) ...[
+                    const SizedBox(height: 8),
+                    FilledButton.tonalIcon(
+                      onPressed: () =>
+                          onOpenActionConversation?.call(actionConversationId!),
+                      icon: const Icon(Icons.chat_bubble_outline_rounded),
+                      label: const Text('Message advertiser'),
+                    ),
+                  ],
+                  if (timeLabel != null || showStatus)
+                    Align(
+                      alignment: own
+                          ? Alignment.centerRight
+                          : Alignment.centerLeft,
+                      child: Padding(
+                        padding: const EdgeInsets.only(top: 2),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            if (timeLabel != null)
+                              Text(
+                                timeLabel,
+                                style: theme.textTheme.labelSmall?.copyWith(
+                                  color: scheme.onSurfaceVariant,
+                                ),
+                              ),
+                            if (showStatus) ...[
+                              const SizedBox(width: 4),
+                              Icon(
+                                read
+                                    ? Icons.done_all_rounded
+                                    : delivered
+                                    ? Icons.done_all_rounded
+                                    : Icons.check_rounded,
+                                size: 16,
+                                color: read
+                                    ? const Color(0xFF229A55)
+                                    : scheme.onSurfaceVariant,
+                              ),
+                            ],
+                          ],
+                        ),
+                      ),
+                    ),
                 ],
               ),
             ),
@@ -12017,17 +13107,33 @@ class _ChatWallpaper extends StatelessWidget {
   const _ChatWallpaper();
 
   static const _motifs = <(IconData, double, double, double)>[
-    (Icons.fastfood_outlined, 0.08, 0.08, 25),
-    (Icons.shopping_cart_outlined, 0.62, 0.06, 28),
-    (Icons.chat_bubble_outline_rounded, 0.30, 0.22, 23),
-    (Icons.restaurant_outlined, 0.78, 0.30, 26),
-    (Icons.payments_outlined, 0.10, 0.44, 27),
-    (Icons.swap_horiz_rounded, 0.52, 0.48, 29),
-    (Icons.handshake_outlined, 0.76, 0.63, 26),
-    (Icons.school_outlined, 0.25, 0.76, 28),
-    (Icons.shopping_cart_outlined, 0.55, 0.89, 24),
-    (Icons.chat_bubble_outline_rounded, 0.04, 0.91, 23),
-    (Icons.fastfood_outlined, 0.87, 0.91, 25),
+    (Icons.fastfood_outlined, 0.05, 0.04, 25),
+    (Icons.shopping_cart_outlined, 0.35, 0.03, 27),
+    (Icons.phone_iphone_outlined, 0.69, 0.02, 25),
+    (Icons.chat_bubble_outline_rounded, 0.93, 0.08, 23),
+    (Icons.directions_run_rounded, 0.18, 0.16, 29),
+    (Icons.restaurant_outlined, 0.49, 0.14, 25),
+    (Icons.wifi_rounded, 0.79, 0.18, 26),
+    (Icons.home_outlined, 0.02, 0.30, 27),
+    (Icons.chat_bubble_outline_rounded, 0.31, 0.28, 23),
+    (Icons.card_giftcard_outlined, 0.61, 0.31, 27),
+    (Icons.shopping_cart_outlined, 0.91, 0.32, 25),
+    (Icons.payments_outlined, 0.14, 0.43, 26),
+    (Icons.door_front_door_outlined, 0.43, 0.43, 25),
+    (Icons.swap_horiz_rounded, 0.73, 0.45, 28),
+    (Icons.phone_iphone_outlined, 0.98, 0.51, 24),
+    (Icons.handshake_outlined, 0.03, 0.58, 25),
+    (Icons.directions_run_rounded, 0.29, 0.57, 28),
+    (Icons.chat_bubble_outline_rounded, 0.57, 0.59, 23),
+    (Icons.home_outlined, 0.84, 0.61, 27),
+    (Icons.school_outlined, 0.12, 0.73, 27),
+    (Icons.wifi_rounded, 0.42, 0.74, 26),
+    (Icons.card_giftcard_outlined, 0.69, 0.76, 26),
+    (Icons.restaurant_outlined, 0.96, 0.79, 25),
+    (Icons.shopping_cart_outlined, 0.02, 0.91, 24),
+    (Icons.door_front_door_outlined, 0.31, 0.92, 25),
+    (Icons.chat_bubble_outline_rounded, 0.60, 0.93, 23),
+    (Icons.fastfood_outlined, 0.87, 0.95, 25),
   ];
 
   @override
@@ -12203,8 +13309,16 @@ class _VerifiedBadge extends StatelessWidget {
   // page — a clean one-colour silhouette rather than a bitmap — so it reads
   // identically everywhere it trails a name.
   @override
-  Widget build(BuildContext context) =>
-      Icon(Icons.verified_outlined, size: size, color: _verifiedGreen);
+  Widget build(BuildContext context) => SizedBox.square(
+    dimension: size,
+    child: Stack(
+      alignment: Alignment.center,
+      children: [
+        Icon(Icons.verified_rounded, size: size, color: _verifiedGreen),
+        Icon(Icons.check_rounded, size: size * 0.52, color: Colors.white),
+      ],
+    ),
+  );
 }
 
 /// A member's name with the Campy verified badge trailing it on one line.

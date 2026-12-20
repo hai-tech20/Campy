@@ -13,6 +13,35 @@ import 'package:campy/widgets/university_logo.dart';
 import 'package:campy/widgets/university_picker.dart';
 
 void main() {
+  test('campus proximity leads feed ranking, then ratings break ties', () {
+    expect(
+      compareCampusFeedListings(
+        leftDistanceKm: 2,
+        rightDistanceKm: 20,
+        leftRatingCount: 1,
+        rightRatingCount: 100,
+        leftRatingAverage: 3,
+        rightRatingAverage: 5,
+        leftOriginalOrder: 1,
+        rightOriginalOrder: 0,
+      ),
+      lessThan(0),
+    );
+    expect(
+      compareCampusFeedListings(
+        leftDistanceKm: 5,
+        rightDistanceKm: 5,
+        leftRatingCount: 8,
+        rightRatingCount: 3,
+        leftRatingAverage: 4,
+        rightRatingAverage: 5,
+        leftOriginalOrder: 1,
+        rightOriginalOrder: 0,
+      ),
+      lessThan(0),
+    );
+  });
+
   testWidgets('marketplace loads and theme can be switched', (
     WidgetTester tester,
   ) async {
@@ -134,6 +163,4 @@ void main() {
     await tester.pump();
     expect(selectedName, 'SEETA University');
   });
-
 }
-

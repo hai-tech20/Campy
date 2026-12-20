@@ -5,6 +5,7 @@ import 'package:qr_flutter/qr_flutter.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../../services/events_service.dart';
+import '../../services/user_facing_errors.dart';
 import '../../services/wallet_service.dart';
 import '../../widgets/payment_ui.dart';
 
@@ -45,14 +46,17 @@ class _WalletPageState extends State<WalletPage> {
 
   Future<_WalletData> _load() async {
     try {
-      await _wallet.reconcilePendingWithdrawals();
+      await _wallet.reconcilePendingPayments();
     } catch (error, stackTrace) {
-      debugPrint('Wallet withdrawal status reconciliation failed: $error');
+      debugPrint('Wallet payment status reconciliation failed: $error');
       debugPrintStack(stackTrace: stackTrace);
     }
-    final account = await _wallet.account();
-    final transactions = await _wallet.transactions();
-    return _WalletData(account: account, transactions: transactions);
+    final account = _wallet.account();
+    final transactions = _wallet.transactions();
+    return _WalletData(
+      account: await account,
+      transactions: await transactions,
+    );
   }
 
   Future<void> _refresh() async {
@@ -623,13 +627,16 @@ class _MomoMovementPageState extends State<_MomoMovementPage> {
           );
         });
       }
-    } catch (_) {
+    } catch (error) {
       if (mounted) {
         setState(() {
           _busy = false;
-          _error = _deposit
-              ? 'The deposit did not go through.'
-              : 'The withdrawal did not go through.';
+          _error = userFacingError(
+            error,
+            fallback: _deposit
+                ? 'The deposit did not go through.'
+                : 'The withdrawal did not go through.',
+          );
         });
       }
     }
@@ -649,14 +656,40 @@ class _MomoMovementPageState extends State<_MomoMovementPage> {
       } on FunctionException {
         checkFailed = true;
       }
-      final pending = await widget.client.rpc('wallet_pending_withdrawals');
-      final stillPending =
-          pending is List &&
-          pending.any(
-            (row) => row is Map && row['external_reference'] == reference,
-          );
+      final pending = await widget.client.rpc(
+        _deposit ? 'wallet_pending_deposits' : 'wallet_pending_withdrawals',
+      );
+      if (pending is! List) {
+        throw const FormatException('Could not read payment status.');
+      }
+      final stillPending = pending.any(
+        (row) => row is Map && row['external_reference'] == reference,
+      );
       if (!mounted) return;
       if (!stillPending) {
+        if (_deposit) {
+          final depositStatus = await widget.client.rpc(
+            'wallet_deposit_status',
+            params: {'p_external_reference': reference},
+          );
+          if (!mounted) return;
+          if (depositStatus == 'failed') {
+            setState(() {
+              _busy = false;
+              _pendingReference = null;
+              _error = 'Your deposit was declined. You can try again.';
+            });
+            return;
+          }
+          if (depositStatus != 'succeeded') {
+            setState(() {
+              _busy = false;
+              _error =
+                  'Could not confirm the deposit outcome. Do not retry it yet.';
+            });
+            return;
+          }
+        }
         Navigator.of(context).pop(true);
         return;
       }
@@ -664,7 +697,7 @@ class _MomoMovementPageState extends State<_MomoMovementPage> {
         _busy = false;
         _error = checkFailed
             ? 'Could not check the status just now. Try again shortly.'
-            : 'Your withdrawal is still processing. Do not retry it yet.';
+            : 'Your ${_deposit ? 'deposit' : 'withdrawal'} is still processing. Do not retry it yet.';
       });
     } catch (_) {
       if (mounted) {
@@ -767,7 +800,9 @@ class _MomoMovementPageState extends State<_MomoMovementPage> {
             OutlinedButton.icon(
               onPressed: _busy ? null : _checkPendingStatus,
               icon: const Icon(Icons.refresh_rounded),
-              label: const Text('Check withdrawal status'),
+              label: Text(
+                'Check ${_deposit ? 'deposit' : 'withdrawal'} status',
+              ),
             ),
           ],
           const SizedBox(height: 22),
@@ -795,14 +830,16 @@ class _MomoMovementPageState extends State<_MomoMovementPage> {
 }
 
 String _friendlyWalletError(Object error, {required String fallback}) {
-  if (error is! PostgrestException) return fallback;
+  if (error is! PostgrestException) {
+    return userFacingError(error, fallback: fallback);
+  }
   final message = error.message.toLowerCase();
   if (message.contains('pin')) return 'That PIN is incorrect. Try again.';
   if (message.contains('balance') || message.contains('insufficient')) {
     return 'Your wallet balance is not enough for this amount and fee.';
   }
   if (message.contains('already processing')) {
-    return 'A withdrawal is already processing. Check its status before trying again.';
+    return 'A wallet payment is already processing. Check its status before trying again.';
   }
   if (message.contains('yourself')) {
     return 'You cannot send money to your own account.';
@@ -819,7 +856,7 @@ String _friendlyWalletError(Object error, {required String fallback}) {
   if (message.contains('withdraw between')) {
     return 'Withdraw between UGX 500 and UGX 7,000,000.';
   }
-  return fallback;
+  return userFacingError(error, fallback: fallback);
 }
 
 class _FeeBreakdown extends StatelessWidget {

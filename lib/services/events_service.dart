@@ -4,6 +4,7 @@ import 'dart:typed_data';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import 'storage_service.dart';
+import 'user_facing_errors.dart';
 
 /// Groups the human label for each event type.
 String eventTypeLabel(String value) => switch (value) {
@@ -111,6 +112,8 @@ class CampyEvent {
     this.earlyBirdUntil,
     this.couplesPriceUgx,
     this.maxTickets,
+    this.ratingAvg = 0,
+    this.ratingCount = 0,
     this.status = 'active',
   });
 
@@ -131,6 +134,8 @@ class CampyEvent {
   final int? couplesPriceUgx;
   final int? maxTickets;
   final int seatsSold;
+  final double ratingAvg;
+  final int ratingCount;
   final String status;
 
   bool get isLive =>
@@ -176,6 +181,8 @@ class CampyEvent {
       couplesPriceUgx: (row['couples_price_ugx'] as num?)?.round(),
       maxTickets: (row['max_tickets'] as num?)?.toInt(),
       seatsSold: (row['seats_sold'] as num?)?.toInt() ?? 0,
+      ratingAvg: (row['rating_avg'] as num?)?.toDouble() ?? 0,
+      ratingCount: (row['rating_count'] as num?)?.toInt() ?? 0,
       status: row['status'] as String? ?? 'active',
     );
   }
@@ -185,9 +192,13 @@ class CampyEvent {
       'id,host_id,title,description,event_type,location,pickup_location,'
       'starts_at,sales_close_at,poster_path,ticket_price_ugx,'
       'early_bird_price_ugx,early_bird_until,couples_price_ugx,max_tickets,'
-      'seats_sold,status';
+      'seats_sold,rating_avg,rating_count,status';
 
-  CampyEvent copyWith({String? posterPath}) => CampyEvent(
+  CampyEvent copyWith({
+    String? posterPath,
+    double? ratingAvg,
+    int? ratingCount,
+  }) => CampyEvent(
     id: id,
     hostId: hostId,
     hostName: hostName,
@@ -205,6 +216,8 @@ class CampyEvent {
     couplesPriceUgx: couplesPriceUgx,
     maxTickets: maxTickets,
     seatsSold: seatsSold,
+    ratingAvg: ratingAvg ?? this.ratingAvg,
+    ratingCount: ratingCount ?? this.ratingCount,
     status: status,
   );
 
@@ -228,6 +241,8 @@ class CampyEvent {
     'couples_price_ugx': couplesPriceUgx,
     'max_tickets': maxTickets,
     'seats_sold': seatsSold,
+    'rating_avg': ratingAvg,
+    'rating_count': ratingCount,
     'status': status,
   };
 
@@ -254,6 +269,8 @@ class CampyEvent {
     couplesPriceUgx: (json['couples_price_ugx'] as num?)?.round(),
     maxTickets: (json['max_tickets'] as num?)?.toInt(),
     seatsSold: (json['seats_sold'] as num?)?.toInt() ?? 0,
+    ratingAvg: (json['rating_avg'] as num?)?.toDouble() ?? 0,
+    ratingCount: (json['rating_count'] as num?)?.toInt() ?? 0,
     status: json['status'] as String? ?? 'active',
   );
 }
@@ -462,11 +479,17 @@ class SsentezoGateway implements PaymentGateway {
   @override
   Future<PaymentResult> charge(PaymentRequest request) async {
     final isWithdrawal = request.description.toLowerCase().contains('withdraw');
+    final isWalletDeposit = request.operationId != null && !isWithdrawal;
+    final isTrackedWalletPayment = isWithdrawal || isWalletDeposit;
     try {
       final response = await client.functions.invoke(
         'ssentezo-gateway',
         body: {
-          'action': isWithdrawal ? 'withdraw' : 'deposit',
+          'action': isWithdrawal
+              ? 'withdraw'
+              : isWalletDeposit
+              ? 'wallet_deposit'
+              : 'deposit',
           if (request.operationId != null) 'operationId': request.operationId,
           'externalReference': request.reference,
           'amount': request.amountUgx,
@@ -479,10 +502,10 @@ class SsentezoGateway implements PaymentGateway {
       if (payload is! Map) {
         return PaymentResult(
           success: false,
-          pending: isWithdrawal,
+          pending: isTrackedWalletPayment,
           providerReference: request.reference,
-          message: isWithdrawal
-              ? 'We could not confirm your withdrawal. Check its status before trying again.'
+          message: isTrackedWalletPayment
+              ? 'We could not confirm your payment. Check its status before trying again.'
               : 'Ssentezo returned no response.',
         );
       }
@@ -508,8 +531,8 @@ class SsentezoGateway implements PaymentGateway {
           success: false,
           pending: true,
           providerReference: request.reference,
-          message: isWithdrawal
-              ? 'Your withdrawal is processing. Do not retry it yet.'
+          message: isTrackedWalletPayment
+              ? 'Your wallet payment is processing. Check its status before retrying.'
               : 'Your payment is processing. Do not retry it yet.',
         );
       }
@@ -518,21 +541,29 @@ class SsentezoGateway implements PaymentGateway {
         message:
             'Ssentezo could not complete the payment. Check the details and try again.',
       );
-    } on FunctionException {
+    } on FunctionException catch (error) {
       return PaymentResult(
         success: false,
-        pending: isWithdrawal,
-        message: isWithdrawal
-            ? 'We could not confirm your withdrawal. Check its status before trying again.'
-            : 'Could not reach the payment service. Please try again.',
+        pending: isTrackedWalletPayment,
+        providerReference: isTrackedWalletPayment ? request.reference : null,
+        message: isTrackedWalletPayment
+            ? 'We could not confirm your payment. Check its status before trying again.'
+            : isNetworkError(error)
+            ? noInternetMessage
+            : 'The payment service is temporarily unavailable. Please try again.',
       );
-    } catch (_) {
+    } catch (error) {
       return PaymentResult(
         success: false,
-        pending: isWithdrawal,
-        message: isWithdrawal
-            ? 'We could not confirm your withdrawal. Check its status before trying again.'
-            : 'Could not connect to Ssentezo. Please try again.',
+        pending: isTrackedWalletPayment,
+        providerReference: isTrackedWalletPayment ? request.reference : null,
+        message: isTrackedWalletPayment
+            ? 'We could not confirm your payment. Check its status before trying again.'
+            : userFacingError(
+                error,
+                fallback:
+                    'Could not connect to the payment service. Please try again.',
+              ),
       );
     }
   }
@@ -555,6 +586,7 @@ class EventsService {
   Future<List<CampyEvent>> upcomingEvents({
     String? universityId,
     int limit = 20,
+    bool rankByRating = false,
   }) async {
     var query = client
         .from('events')
@@ -564,8 +596,33 @@ class EventsService {
     if (universityId != null) {
       query = query.or('university_id.eq.$universityId,university_id.is.null');
     }
-    final rows = await query.order('starts_at', ascending: true).limit(limit);
+    final rows = rankByRating
+        ? await query
+              .order('rating_avg', ascending: false)
+              .order('rating_count', ascending: false)
+              .order('starts_at', ascending: true)
+              .limit(limit)
+        : await query.order('starts_at', ascending: true).limit(limit);
     return [for (final row in rows) CampyEvent.fromRow(row)];
+  }
+
+  Future<int?> myEventRating(String eventId) async {
+    final result = await client.rpc(
+      'my_event_rating',
+      params: {'p_event_id': eventId},
+    );
+    return (result as num?)?.toInt();
+  }
+
+  Future<EventRatingSummary> rateEvent({
+    required String eventId,
+    required int stars,
+  }) async {
+    final result = await client.rpc(
+      'rate_event',
+      params: {'p_event_id': eventId, 'p_stars': stars},
+    );
+    return EventRatingSummary.fromMap((result as Map).cast<String, dynamic>());
   }
 
   Future<CampyEvent?> eventById(String eventId) async {
@@ -575,6 +632,26 @@ class EventsService {
         .eq('id', eventId)
         .maybeSingle();
     return row == null ? null : CampyEvent.fromRow(row);
+  }
+
+  Future<String> advertiseEvent({
+    required String eventId,
+    required int? tierUgx,
+    required bool includeSpotlight,
+    required bool includePopup,
+    required String pin,
+  }) async {
+    final result = await client.rpc(
+      'advertise_event',
+      params: {
+        'p_event_id': eventId,
+        'p_tier_ugx': tierUgx,
+        'p_include_spotlight': includeSpotlight,
+        'p_include_popup': includePopup,
+        'p_pin': pin,
+      },
+    );
+    return result as String;
   }
 
   /// Events the signed-in member is hosting, newest first.
@@ -768,6 +845,19 @@ class EventsService {
     );
     return ScanOutcome.fromRpc((result as Map).cast<String, dynamic>());
   }
+}
+
+class EventRatingSummary {
+  const EventRatingSummary({required this.average, required this.count});
+
+  final double average;
+  final int count;
+
+  factory EventRatingSummary.fromMap(Map<String, dynamic> map) =>
+      EventRatingSummary(
+        average: (map['rating_avg'] as num?)?.toDouble() ?? 0,
+        count: (map['rating_count'] as num?)?.toInt() ?? 0,
+      );
 }
 
 /// Price/availability for a ticket type, as returned by `event_ticket_quote`.

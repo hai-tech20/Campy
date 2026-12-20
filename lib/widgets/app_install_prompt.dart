@@ -136,8 +136,11 @@ class _InstallDialogState extends State<_InstallDialog> {
   Widget build(BuildContext context) {
     final platform = web_install.visitorPlatform();
     final canPrompt = web_install.canInstallApp();
+    final colors = Theme.of(context).colorScheme;
 
     return Dialog(
+      backgroundColor: colors.surface,
+      surfaceTintColor: Colors.transparent,
       clipBehavior: Clip.antiAlias,
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
       child: ConstrainedBox(
@@ -165,11 +168,11 @@ class _InstallDialogState extends State<_InstallDialog> {
                   ),
                 ),
                 const SizedBox(height: 16),
-                const Text(
+                Text(
                   'Get the Campy app',
                   textAlign: TextAlign.center,
                   style: TextStyle(
-                    color: _navy,
+                    color: colors.onSurface,
                     fontWeight: FontWeight.w900,
                     fontSize: 19,
                   ),
@@ -179,7 +182,7 @@ class _InstallDialogState extends State<_InstallDialog> {
                   _blurb(platform, canPrompt),
                   textAlign: TextAlign.center,
                   style: TextStyle(
-                    color: _navy.withValues(alpha: 0.7),
+                    color: colors.onSurface.withValues(alpha: 0.72),
                     fontSize: 13.5,
                     height: 1.4,
                   ),
@@ -212,7 +215,7 @@ class _InstallDialogState extends State<_InstallDialog> {
         widgets
           ..add(
             _primaryButton(
-              label: 'Get it on the App Store',
+              label: 'Download for iPhone / iPad',
               onPressed: () => _download(target.url, store: true),
             ),
           )
@@ -236,7 +239,7 @@ class _InstallDialogState extends State<_InstallDialog> {
               onPressed: _busy
                   ? null
                   : () => _download(target.url, store: target.store),
-              child: const Text('Download the installer instead'),
+              child: Text('Download for ${_shortLabel(platform)}'),
             ),
           ),
         );
@@ -263,11 +266,11 @@ class _InstallDialogState extends State<_InstallDialog> {
       widgets
         ..add(const SizedBox(height: 16))
         ..add(
-          const Text(
+          Text(
             'Other platforms',
             textAlign: TextAlign.center,
             style: TextStyle(
-              color: _navy,
+              color: Theme.of(context).colorScheme.onSurface,
               fontWeight: FontWeight.w800,
               fontSize: 12.5,
               letterSpacing: 0.2,
@@ -283,8 +286,7 @@ class _InstallDialogState extends State<_InstallDialog> {
             children: [
               for (final target in others)
                 OutlinedButton.icon(
-                  onPressed: () =>
-                      _download(target.url, store: target.store),
+                  onPressed: () => _download(target.url, store: target.store),
                   icon: const Icon(Icons.download_rounded, size: 18),
                   label: Text(target.label),
                 ),
@@ -302,6 +304,7 @@ class _InstallDialogState extends State<_InstallDialog> {
       child: FilledButton(
         style: FilledButton.styleFrom(
           backgroundColor: _orange,
+          foregroundColor: _navy,
           padding: const EdgeInsets.symmetric(vertical: 14),
         ),
         onPressed: onPressed,
@@ -314,6 +317,7 @@ class _InstallDialogState extends State<_InstallDialog> {
   }
 
   Widget _installHint(String message) {
+    final colors = Theme.of(context).colorScheme;
     return Container(
       padding: const EdgeInsets.all(12),
       decoration: BoxDecoration(
@@ -329,8 +333,8 @@ class _InstallDialogState extends State<_InstallDialog> {
           Expanded(
             child: Text(
               message,
-              style: const TextStyle(
-                color: _navy,
+              style: TextStyle(
+                color: colors.onSurface,
                 fontSize: 12.5,
                 height: 1.35,
               ),
@@ -356,6 +360,7 @@ class _InstallDialogState extends State<_InstallDialog> {
 
   String _shortLabel(String platform) => switch (platform) {
     'android' => 'Android',
+    'ios' => 'iPhone / iPad',
     'windows' => 'Windows',
     'macos' => 'macOS',
     _ => 'your device',

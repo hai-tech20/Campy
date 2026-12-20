@@ -8,6 +8,7 @@
          requested at runtime, which the app does on first launch. -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
     <uses-permission android:name="android.permission.VIBRATE"/>
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES"/>
 
     <!-- Listing photos: take a new photo with the camera or pick one from the
          gallery. These trigger the system "allow access" prompts. -->

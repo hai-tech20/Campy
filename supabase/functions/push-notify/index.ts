@@ -195,13 +195,46 @@ function deepLinkPath(record: Row): string {
   const explicitPath = asString(data.path);
   if (explicitPath) return explicitPath;
 
+  const kind = asString(record.kind);
+  if (kind === "campy_announcement") return "alerts";
+  const conversationId = asString(record.conversation_id);
+  if (
+    conversationId &&
+    (
+      kind === "gig_application" ||
+      kind === "purchase_request" ||
+      kind === "order_accepted" ||
+      kind === "order_rejected"
+    )
+  ) {
+    return `chat/${conversationId}`;
+  }
+  if (kind === "purchase_request") return "orders";
+  if (kind === "event_ticket" || kind === "event_reminder") return "tickets";
+  if (kind === "event_sold") return "events";
+  if (
+    kind === "order_completed" ||
+    kind === "order_rejected" ||
+    kind === "review_received"
+  ) {
+    return "alerts";
+  }
+  if (
+    kind === "wallet_deposit" ||
+    kind === "wallet_withdrawal" ||
+    kind === "wallet_transfer" ||
+    kind === "wallet_received" ||
+    kind === "wallet_payment"
+  ) {
+    return "wallet";
+  }
+
   const listingId = asString(record.listing_id);
   if (listingId) return `listing/${listingId}`;
 
-  const wantedId = asString(data.wanted_post_id);
+  const wantedId = asString(data.wanted_post_id) ?? asString(data.post_id);
   if (wantedId) return `wanted/${wantedId}`;
 
-  const conversationId = asString(record.conversation_id);
   if (conversationId) return `chat/${conversationId}`;
 
   const senderId = asString(record.sender_id);

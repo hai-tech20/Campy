@@ -19,6 +19,37 @@ CampyTicket _ticket(DateTime eventStartsAt) => CampyTicket(
 );
 
 void main() {
+  test('event ratings survive database parsing and offline caching', () {
+    final event = CampyEvent.fromRow({
+      'id': 'event-1',
+      'host_id': 'host-1',
+      'title': 'Campus event',
+      'event_type': 'concert',
+      'starts_at': '2030-06-01T18:00:00Z',
+      'sales_close_at': '2030-06-02T00:00:00Z',
+      'ticket_price_ugx': 10000,
+      'seats_sold': 3,
+      'rating_avg': 4.5,
+      'rating_count': 2,
+    });
+    final cached = CampyEvent.fromCacheJson(event.toCacheJson());
+
+    expect(event.ratingAvg, 4.5);
+    expect(event.ratingCount, 2);
+    expect(cached.ratingAvg, 4.5);
+    expect(cached.ratingCount, 2);
+  });
+
+  test('rating summaries read the server aggregate', () {
+    final summary = EventRatingSummary.fromMap({
+      'rating_avg': 4.25,
+      'rating_count': 4,
+    });
+
+    expect(summary.average, 4.25);
+    expect(summary.count, 4);
+  });
+
   test('ticket expires 24 hours after the event starts', () {
     final now = DateTime.now();
 
