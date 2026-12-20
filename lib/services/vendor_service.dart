@@ -1,5 +1,38 @@
 import 'package:supabase_flutter/supabase_flutter.dart';
 
+const productSpotlightAdTiersUgx = <int>[2000, 1500, 1000];
+const popupProductAdPriceUgx = 4000;
+
+int priceAfterDiscountUgx(int priceUgx, int? discountPercent) {
+  if (priceUgx < 0) throw ArgumentError.value(priceUgx, 'priceUgx');
+  if (discountPercent == null) return priceUgx;
+  if (discountPercent < 1 || discountPercent > 100) {
+    throw ArgumentError.value(discountPercent, 'discountPercent');
+  }
+  return (priceUgx * (100 - discountPercent) / 100).round();
+}
+
+int calculateProductAdvertisingTotalUgx({
+  required int? spotlightTierUgx,
+  required bool includeSpotlight,
+  required bool includePopup,
+}) {
+  if (!includeSpotlight && !includePopup) {
+    throw ArgumentError('Choose at least one product ad placement');
+  }
+  if (includeSpotlight &&
+      !productSpotlightAdTiersUgx.contains(spotlightTierUgx)) {
+    throw ArgumentError.value(spotlightTierUgx, 'spotlightTierUgx');
+  }
+
+  final subtotal =
+      (includeSpotlight ? spotlightTierUgx! : 0) +
+      (includePopup ? popupProductAdPriceUgx : 0);
+  return includeSpotlight && includePopup
+      ? (subtotal * 95 / 100).round()
+      : subtotal;
+}
+
 /// A shop owned by a vendor account. Backed by `public.vendor_shops`.
 class VendorShop {
   const VendorShop({
@@ -84,6 +117,27 @@ class VendorCampaignStat {
   double get ctr => impressions == 0 ? 0 : clicks / impressions;
 }
 
+class VendorCampaignActivityPoint {
+  const VendorCampaignActivityPoint({
+    required this.bucket,
+    required this.impressions,
+    required this.clicks,
+  });
+
+  factory VendorCampaignActivityPoint.fromMap(Map<String, dynamic> map) =>
+      VendorCampaignActivityPoint(
+        bucket:
+            DateTime.tryParse(map['bucket'] as String? ?? '')?.toLocal() ??
+            DateTime.now(),
+        impressions: (map['impressions'] as num?)?.toInt() ?? 0,
+        clicks: (map['clicks'] as num?)?.toInt() ?? 0,
+      );
+
+  final DateTime bucket;
+  final int impressions;
+  final int clicks;
+}
+
 /// A listing owned by the signed-in vendor.
 class VendorProduct {
   const VendorProduct({
@@ -96,6 +150,7 @@ class VendorProduct {
     required this.photoCount,
     this.photoPath,
     this.boostedUntil,
+    this.discountPercent,
   });
 
   factory VendorProduct.fromMap(Map<String, dynamic> map) {
@@ -111,6 +166,7 @@ class VendorProduct {
       photoCount: photos is List ? photos.length : 0,
       photoPath: first is Map ? first['storage_path'] as String? : null,
       boostedUntil: DateTime.tryParse('${map['boosted_until']}'),
+      discountPercent: (map['promo_discount_percent'] as num?)?.toInt(),
     );
   }
 
@@ -125,12 +181,19 @@ class VendorProduct {
   /// Storage path of the listing's first photo, if any.
   final String? photoPath;
   final DateTime? boostedUntil;
+  final int? discountPercent;
 
   bool get isBoosted =>
       boostedUntil != null && boostedUntil!.isAfter(DateTime.now());
 
-  String get priceLabel =>
-      isFree || priceUgx == 0 ? 'Free' : 'UGX ${_formatUgx(priceUgx)}';
+  bool get isAdvertisable => status == 'active' && quantityAvailable > 0;
+
+  int get promotionalPriceUgx =>
+      priceAfterDiscountUgx(priceUgx, discountPercent);
+
+  String get priceLabel => isFree || promotionalPriceUgx == 0
+      ? 'Free'
+      : 'UGX ${_formatUgx(promotionalPriceUgx)}';
 }
 
 String _formatUgx(int value) {
@@ -190,14 +253,12 @@ class VendorService {
     final rows = await client
         .from('listings')
         .select(
-          'id,title,price,is_free,quantity_available,status,boosted_until,listing_photos(storage_path)',
+          'id,title,price,is_free,quantity_available,status,boosted_until,promo_discount_percent,listing_photos(storage_path)',
         )
         .eq('seller_id', ownerId)
         .eq('status', 'active')
         .order('created_at', ascending: false);
-    return [
-      for (final row in rows) VendorProduct.fromMap(row),
-    ];
+    return [for (final row in rows) VendorProduct.fromMap(row)];
   }
 
   /// Shops to feature on the home rail. Verified shops surface first.
@@ -205,6 +266,8 @@ class VendorService {
     final rows = await client
         .from('vendor_shops')
         .select()
+        .order('rating_avg', ascending: false)
+        .order('rating_count', ascending: false)
         .order('created_at', ascending: false)
         .limit(limit);
     final shops = [
@@ -280,20 +343,45 @@ class VendorService {
     await client.from('vendor_shops').update(patch).eq('id', shopId);
   }
 
-  Future<void> submitVerification() =>
-      client.rpc('submit_vendor_verification');
+  Future<void> submitVerification() => client.rpc('submit_vendor_verification');
 
   Future<void> deleteShop() => client.rpc('delete_my_vendor_shop');
 
-  Future<void> deleteListing(String listingId) => client.rpc(
-    'delete_my_listing',
-    params: {'p_listing_id': listingId},
-  );
+  Future<void> deleteListing(String listingId) =>
+      client.rpc('delete_my_listing', params: {'p_listing_id': listingId});
 
   Future<void> boostListing(String listingId, {int days = 3}) => client.rpc(
     'boost_listing',
     params: {'p_listing_id': listingId, 'p_days': days},
   );
+
+  Future<void> setListingPromotion({
+    required String listingId,
+    required int? discountPercent,
+  }) => client.rpc(
+    'set_listing_promotion',
+    params: {'p_listing_id': listingId, 'p_discount_percent': discountPercent},
+  );
+
+  Future<String> advertiseListing({
+    required String listingId,
+    required int? tierUgx,
+    required bool includeSpotlight,
+    required bool includePopup,
+    required String pin,
+  }) async {
+    final result = await client.rpc(
+      'advertise_listing',
+      params: {
+        'p_listing_id': listingId,
+        'p_tier_ugx': tierUgx,
+        'p_include_spotlight': includeSpotlight,
+        'p_include_popup': includePopup,
+        'p_pin': pin,
+      },
+    );
+    return result as String;
+  }
 
   Future<String> createCampaign({
     required String surface,
@@ -331,10 +419,11 @@ class VendorService {
     return result as String;
   }
 
-  Future<void> setCampaignStatus(String campaignId, String status) => client.rpc(
-    'set_campaign_status',
-    params: {'p_campaign_id': campaignId, 'p_status': status},
-  );
+  Future<void> setCampaignStatus(String campaignId, String status) =>
+      client.rpc(
+        'set_campaign_status',
+        params: {'p_campaign_id': campaignId, 'p_status': status},
+      );
 
   Future<List<VendorCampaignStat>> campaignStats() async {
     final rows = await client.rpc('vendor_campaign_stats');
@@ -344,19 +433,32 @@ class VendorService {
     ];
   }
 
+  Future<List<VendorCampaignActivityPoint>> campaignActivity({
+    int hours = 24,
+  }) async {
+    final rows = await client.rpc(
+      'vendor_campaign_activity',
+      params: {'p_hours': hours},
+    );
+    return [
+      for (final row in (rows as List))
+        VendorCampaignActivityPoint.fromMap(
+          (row as Map).cast<String, dynamic>(),
+        ),
+    ];
+  }
+
   Future<List<VendorProduct>> myProducts() async {
     final uid = _uid;
     if (uid == null) return const [];
     final rows = await client
         .from('listings')
         .select(
-          'id,title,price,is_free,quantity_available,status,boosted_until,listing_photos(storage_path)',
+          'id,title,price,is_free,quantity_available,status,boosted_until,promo_discount_percent,listing_photos(storage_path)',
         )
         .eq('seller_id', uid)
         .order('created_at', ascending: false);
-    return [
-      for (final row in rows) VendorProduct.fromMap(row),
-    ];
+    return [for (final row in rows) VendorProduct.fromMap(row)];
   }
 
   /// True when the signed-in member is a Campy admin. Never throws.
@@ -372,8 +474,7 @@ class VendorService {
   Future<List<Map<String, dynamic>>> adReviewQueue({int limit = 100}) async {
     final rows = await client.rpc('admin_ad_queue', params: {'p_limit': limit});
     return [
-      for (final row in (rows as List))
-        (row as Map).cast<String, dynamic>(),
+      for (final row in (rows as List)) (row as Map).cast<String, dynamic>(),
     ];
   }
 
@@ -383,11 +484,7 @@ class VendorService {
     String? note,
   }) => client.rpc(
     'admin_review_ad',
-    params: {
-      'p_campaign_id': campaignId,
-      'p_approve': approve,
-      'p_note': note,
-    },
+    params: {'p_campaign_id': campaignId, 'p_approve': approve, 'p_note': note},
   );
 
   // --- Admin: members & platform analytics --------------------------------
@@ -441,5 +538,85 @@ class VendorService {
   Future<Map<String, dynamic>> adminPlatformStats() async {
     final result = await client.rpc('admin_platform_stats');
     return (result as Map).cast<String, dynamic>();
+  }
+
+  Future<Map<String, dynamic>> adminPlatformRevenueStats() async {
+    final result = await client.rpc('admin_platform_revenue_stats');
+    return Map<String, dynamic>.from(result as Map);
+  }
+
+  Future<List<Map<String, dynamic>>> adminPendingPlatformPayouts() async {
+    final result = await client.rpc('admin_pending_platform_payouts');
+    if (result is! List) {
+      throw const FormatException('Platform payout list is invalid.');
+    }
+    return result.map((row) => Map<String, dynamic>.from(row as Map)).toList();
+  }
+
+  Future<Map<String, dynamic>> adminPlatformPayout({
+    required int amountUgx,
+    required String phone,
+    required String network,
+  }) async {
+    final reservation = await client.rpc(
+      'admin_begin_platform_payout',
+      params: {'p_amount': amountUgx, 'p_phone': phone, 'p_network': network},
+    );
+    final payout = Map<String, dynamic>.from(reservation as Map);
+    final payoutId = payout['id']?.toString();
+    final reference = payout['external_reference']?.toString();
+    if (payoutId == null || reference == null) {
+      throw const FormatException('Could not prepare the platform payout.');
+    }
+    final response = await client.functions.invoke(
+      'ssentezo-gateway',
+      body: {
+        'action': 'admin_payout',
+        'operationId': payoutId,
+        'externalReference': reference,
+        'amount': amountUgx,
+        'msisdn': phone,
+        'name': 'Campy Platform',
+        'reason': 'Campy platform revenue payout',
+      },
+    );
+    return {
+      ...payout,
+      'status': _platformProviderStatus(response.data) ?? 'PENDING',
+    };
+  }
+
+  Future<String?> checkPlatformPayoutStatus(String reference) async {
+    final response = await client.functions.invoke(
+      'ssentezo-gateway',
+      body: {'action': 'status', 'externalReference': reference},
+    );
+    return _platformProviderStatus(response.data);
+  }
+
+  Future<Map<String, dynamic>> adminPlatformTransfer({
+    required String accountNumber,
+    required int amountUgx,
+    String note = '',
+  }) async {
+    final result = await client.rpc(
+      'admin_platform_transfer',
+      params: {
+        'p_account': accountNumber.trim(),
+        'p_amount': amountUgx,
+        'p_note': note.trim(),
+      },
+    );
+    return Map<String, dynamic>.from(result as Map);
+  }
+
+  String? _platformProviderStatus(dynamic response) {
+    if (response is! Map) return null;
+    final result = response['result'];
+    if (result is! Map) return null;
+    final data = result['data'];
+    if (data is! Map) return null;
+    final status = data['transactionStatus'];
+    return status is String ? status : null;
   }
 }

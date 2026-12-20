@@ -13,8 +13,18 @@ const PdfColor _teal = PdfColor.fromInt(0xFF2E8E86);
 
 String _pdfDate(DateTime d) {
   const months = [
-    'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
-    'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec',
+    'Jan',
+    'Feb',
+    'Mar',
+    'Apr',
+    'May',
+    'Jun',
+    'Jul',
+    'Aug',
+    'Sep',
+    'Oct',
+    'Nov',
+    'Dec',
   ];
   final hour = d.hour == 0 ? 12 : (d.hour > 12 ? d.hour - 12 : d.hour);
   final minute = d.minute.toString().padLeft(2, '0');
@@ -99,7 +109,8 @@ Future<Uint8List> buildTicketPdfBytes(
               _pdfDate(ticket.eventStartsAt),
               style: pw.TextStyle(color: _navy, fontSize: 11),
             ),
-            if (ticket.eventLocation != null && ticket.eventLocation!.isNotEmpty) ...[
+            if (ticket.eventLocation != null &&
+                ticket.eventLocation!.isNotEmpty) ...[
               pw.SizedBox(height: 2),
               pw.Text(
                 ticket.eventLocation!,
@@ -108,7 +119,10 @@ Future<Uint8List> buildTicketPdfBytes(
             ],
             pw.SizedBox(height: 14),
             pw.Container(
-              padding: const pw.EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+              padding: const pw.EdgeInsets.symmetric(
+                horizontal: 12,
+                vertical: 6,
+              ),
               decoration: pw.BoxDecoration(
                 color: ticket.ticketType == 'early_bird' ? _teal : _navy,
                 borderRadius: pw.BorderRadius.circular(20),
@@ -131,27 +145,47 @@ Future<Uint8List> buildTicketPdfBytes(
             pw.Center(
               child: pw.Column(
                 children: [
-                  pw.BarcodeWidget(
-                    barcode: pw.Barcode.qrCode(),
-                    data: ticket.qrCode,
-                    width: 150,
-                    height: 150,
-                    color: _navy,
-                  ),
-                  pw.SizedBox(height: 6),
-                  pw.Text(
-                    ticket.qrCode,
-                    style: pw.TextStyle(
+                  if (ticket.isRedeemed || ticket.isExpired)
+                    pw.Container(
+                      width: 150,
+                      height: 150,
+                      alignment: pw.Alignment.center,
+                      decoration: pw.BoxDecoration(
+                        color: PdfColors.grey200,
+                        borderRadius: pw.BorderRadius.circular(12),
+                      ),
+                      child: pw.Text(
+                        ticket.isExpired ? 'TICKET EXPIRED' : 'ALREADY SCANNED',
+                        style: pw.TextStyle(
+                          color: _navy,
+                          fontSize: 12,
+                          fontWeight: pw.FontWeight.bold,
+                        ),
+                      ),
+                    )
+                  else ...[
+                    pw.BarcodeWidget(
+                      barcode: pw.Barcode.qrCode(),
+                      data: ticket.qrCode,
+                      width: 150,
+                      height: 150,
                       color: _navy,
-                      fontSize: 8,
-                      letterSpacing: 0.5,
                     ),
-                  ),
-                  pw.SizedBox(height: 6),
-                  pw.Text(
-                    'Show this QR code at the gate for verification.',
-                    style: pw.TextStyle(color: _navy, fontSize: 9),
-                  ),
+                    pw.SizedBox(height: 6),
+                    pw.Text(
+                      ticket.qrCode,
+                      style: pw.TextStyle(
+                        color: _navy,
+                        fontSize: 8,
+                        letterSpacing: 0.5,
+                      ),
+                    ),
+                    pw.SizedBox(height: 6),
+                    pw.Text(
+                      'Show this QR code at the gate for verification.',
+                      style: pw.TextStyle(color: _navy, fontSize: 9),
+                    ),
+                  ],
                 ],
               ),
             ),

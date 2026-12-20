@@ -18,6 +18,8 @@ grant select on public.categories to anon;
 grant select on public.universities to anon;
 grant select on public.wanted_posts to anon;
 grant select on public.places to anon;
+grant select on public.events to anon;
+grant execute on function public.event_ticket_quote(uuid, text) to anon;
 
 -- ---------------------------------------------------------------------------
 -- Row Level Security policies: guests only ever see public content
@@ -51,6 +53,14 @@ create policy "Guests read active universities" on public.universities
 drop policy if exists "Guests read open wanted posts" on public.wanted_posts;
 create policy "Guests read open wanted posts" on public.wanted_posts
   for select to anon using (status = 'open');
+
+-- Live active events are visible to everyone, while purchase writes stay protected.
+drop policy if exists "Guests read active events" on public.events;
+create policy "Guests read active events" on public.events
+  for select to anon using (
+    status = 'active'
+    and sales_close_at >= now()
+  );
 
 -- Public (non-hidden) places are visible to everyone.
 drop policy if exists "Guests read visible places" on public.places;

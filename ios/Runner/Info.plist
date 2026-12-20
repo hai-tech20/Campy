@@ -54,13 +54,13 @@
 	<true/>
 	<key>UIApplicationSupportsIndirectInputEvents</key>
 	<true/>
-	<!-- Permission prompts: listing photos and push notifications. -->
+	<!-- Permission prompts: listing/chat photos and push notifications. -->
 	<key>NSCameraUsageDescription</key>
-	<string>Campy uses your camera so you can take a photo of the item you are listing.</string>
+	<string>Campy uses your camera to take photos for listings and chats.</string>
 	<key>NSPhotoLibraryUsageDescription</key>
-	<string>Campy needs access to your photos so you can add pictures to your listings.</string>
+	<string>Campy needs access to your photos so you can add pictures to listings and chats.</string>
 	<key>NSPhotoLibraryAddUsageDescription</key>
-	<string>Campy saves photos you capture for your listings.</string>
+	<string>Campy saves photos you capture for listings and chats.</string>
 	<!-- Lets Campy receive push notifications while in the background. -->
 	<key>UIBackgroundModes</key>
 	<array>

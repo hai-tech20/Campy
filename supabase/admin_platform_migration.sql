@@ -89,7 +89,7 @@ begin
   if not (select public.is_campy_admin()) then
     raise exception 'Only Campy admins can change shop status';
   end if;
-  if p_status not in ('verified', 'pending', 'suspended', 'unverified') then
+  if p_status not in ('verified', 'pending', 'suspended', 'unverified', 'rejected') then
     raise exception 'Unsupported shop status: %', p_status;
   end if;
   update public.vendor_shops

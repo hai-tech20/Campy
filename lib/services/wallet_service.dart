@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import 'events_service.dart';
@@ -41,7 +42,8 @@ class WalletTransaction {
 
   final String id;
   final String direction; // credit | debit
-  final String source; // product | event | tutoring | rent | withdrawal | adjustment | deposit | transfer
+  final String
+  source; // product | event | tutoring | rent | withdrawal | adjustment | deposit | transfer
   final int amountUgx;
   final String description;
   final DateTime createdAt;
@@ -167,6 +169,33 @@ class WalletService {
     return [for (final row in rows) WalletTransaction.fromRow(row)];
   }
 
+  /// Asks Ssentezo for the latest status of each reserved withdrawal.
+  Future<void> reconcilePendingWithdrawals() async {
+    final result = await client.rpc('wallet_pending_withdrawals');
+    if (result is! List) {
+      throw const FormatException('Could not read pending withdrawals.');
+    }
+
+    for (final item in result) {
+      if (item is! Map || item['external_reference'] is! String) {
+        throw const FormatException('Pending withdrawal data is invalid.');
+      }
+      try {
+        await client.functions.invoke(
+          'ssentezo-gateway',
+          body: {
+            'action': 'status',
+            'externalReference': item['external_reference'],
+          },
+        );
+      } on FunctionException catch (error) {
+        debugPrint(
+          'Could not reconcile a pending withdrawal (HTTP ${error.status}).',
+        );
+      }
+    }
+  }
+
   /// The signed-in member's account card (creates the wallet on first call).
   Future<WalletAccount> account() async {
     final result = await client.rpc('wallet_my_account');
@@ -236,22 +265,8 @@ class WalletService {
     required String network,
     required String pin,
   }) async {
-    final payment = await campyPaymentGateway.charge(
-      PaymentRequest(
-        amountUgx: amountUgx,
-        phone: phone,
-        name: '',
-        reference: 'WITHDRAW-$phone',
-        description: 'Campy wallet withdrawal',
-      ),
-    );
-    if (!payment.success) {
-      throw PaymentDeclinedException(
-        payment.message ?? 'The withdrawal was not completed.',
-      );
-    }
-    final result = await client.rpc(
-      'wallet_withdraw',
+    final reservation = await client.rpc(
+      'wallet_begin_withdrawal',
       params: {
         'p_amount': amountUgx,
         'p_phone': phone,
@@ -259,8 +274,43 @@ class WalletService {
         'p_pin': pin,
       },
     );
-    return (result as num).round();
+    if (reservation is! Map) {
+      throw const FormatException('Could not prepare your withdrawal.');
+    }
+    final request = Map<String, dynamic>.from(reservation);
+    final operationId = request['id']?.toString();
+    final reference = request['external_reference']?.toString();
+    if (operationId == null || reference == null) {
+      throw const FormatException('Could not prepare your withdrawal.');
+    }
+
+    final payment = await campyPaymentGateway.charge(
+      PaymentRequest(
+        amountUgx: amountUgx,
+        phone: phone,
+        name: '',
+        reference: reference,
+        operationId: operationId,
+        description: 'Campy wallet withdrawal',
+      ),
+    );
+    if (payment.pending) {
+      throw PaymentPendingException(
+        payment.message ??
+            'Your withdrawal is processing. Check its status before retrying.',
+        reference: payment.providerReference ?? reference,
+      );
+    }
+    if (!payment.success) {
+      throw PaymentDeclinedException(
+        payment.message ??
+            'Ssentezo could not complete the withdrawal. Please try again.',
+      );
+    }
+    return (request['balance_ugx'] as num).round();
   }
+
+  static int feeUgx(int amountUgx) => (amountUgx * 35 + 500) ~/ 1000;
 
   /// Moves money to another Campy account.
   Future<TransferReceipt> transfer({
@@ -297,11 +347,7 @@ class PaymentsService {
   }) async {
     final result = await client.rpc(
       'purchase_listing_wallet',
-      params: {
-        'p_listing_id': listingId,
-        'p_quantity': quantity,
-        'p_pin': pin,
-      },
+      params: {'p_listing_id': listingId, 'p_quantity': quantity, 'p_pin': pin},
     );
     return result as String;
   }

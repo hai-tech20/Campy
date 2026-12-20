@@ -3,10 +3,11 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
+import '../../services/event_offline_cache.dart';
 import '../../services/events_service.dart';
-import '../../services/offline_cache.dart';
 import '../../widgets/cached_image.dart';
 import '../../widgets/event_ticket_card.dart';
+import 'event_form_page.dart';
 import 'event_scanner_page.dart';
 import 'event_ticket_page.dart';
 
@@ -26,62 +27,43 @@ class BuyerUpcomingEventsPage extends StatefulWidget {
   final SupabaseClient client;
 
   @override
-  State<BuyerUpcomingEventsPage> createState() => _BuyerUpcomingEventsPageState();
+  State<BuyerUpcomingEventsPage> createState() =>
+      _BuyerUpcomingEventsPageState();
 }
 
 class _BuyerUpcomingEventsPageState extends State<BuyerUpcomingEventsPage> {
   late Future<_TicketsData> _tickets = _load();
 
-  @override
-  void initState() {
-    super.initState();
-    unawaited(OfflineCache.warmUp());
-  }
-
   Future<_TicketsData> _load() async {
+    final userId = widget.client.auth.currentUser?.id;
+    if (userId == null) {
+      return const _TicketsData(tickets: [], fromCache: false);
+    }
     try {
       final tickets = await EventsService(client: widget.client).myTickets();
-      _cacheTickets(tickets);
+      unawaited(
+        EventOfflineCache.writeBuyerTickets(userId, [
+          for (final ticket in tickets) ticket.toCacheJson(),
+        ]),
+      );
       return _TicketsData(tickets: tickets, fromCache: false);
     } catch (_) {
-      final cached = _readCachedTickets();
+      final cached = await _readCachedTickets(userId);
       if (cached.isEmpty) rethrow;
       return _TicketsData(tickets: cached, fromCache: true);
     }
   }
 
-  /// Persists [tickets] so they survive a later offline launch. Best-effort:
-  /// never throws, so caching can't break the live path.
-  void _cacheTickets(List<CampyTicket> tickets) {
-    try {
-      unawaited(
-        OfflineCache.put(OfflineCacheKeys.tickets, [
-          for (final ticket in tickets) ticket.toCacheJson(),
-        ]),
-      );
-    } catch (_) {
-      // Caching must never break the live path.
-    }
-  }
-
   /// The last saved tickets, or an empty list when nothing is cached.
-  List<CampyTicket> _readCachedTickets() {
-    try {
-      final rows = OfflineCache.readList(OfflineCacheKeys.tickets);
-      if (rows == null) return const [];
-      return [
-        for (final row in rows)
-          if (row is Map) CampyTicket.fromCacheJson(row.cast<String, dynamic>()),
-      ];
-    } catch (_) {
-      return const [];
-    }
-  }
+  Future<List<CampyTicket>> _readCachedTickets(String userId) async => [
+    for (final row in await EventOfflineCache.readBuyerTickets(userId))
+      CampyTicket.fromCacheJson(row),
+  ];
 
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(title: const Text('Upcoming events')),
+      appBar: AppBar(title: const Text('My tickets')),
       body: RefreshIndicator(
         onRefresh: () async => setState(() => _tickets = _load()),
         child: FutureBuilder<_TicketsData>(
@@ -98,8 +80,12 @@ class _BuyerUpcomingEventsPageState extends State<BuyerUpcomingEventsPage> {
               return const Center(child: CircularProgressIndicator());
             }
             final data = snapshot.data!;
-            final tickets = data.tickets;
-            if (tickets.isEmpty) {
+            final grouped = <String, List<CampyTicket>>{};
+            for (final ticket in data.tickets) {
+              grouped.putIfAbsent(ticket.eventId, () => []).add(ticket);
+            }
+            final groups = grouped.values.toList(growable: false);
+            if (groups.isEmpty) {
               return const _Message(
                 icon: Icons.confirmation_number_outlined,
                 title: 'No tickets yet',
@@ -115,12 +101,12 @@ class _BuyerUpcomingEventsPageState extends State<BuyerUpcomingEventsPage> {
                 Expanded(
                   child: ListView.separated(
                     padding: const EdgeInsets.fromLTRB(16, 16, 16, 28),
-                    itemCount: tickets.length,
+                    itemCount: groups.length,
                     separatorBuilder: (_, _) => const SizedBox(height: 12),
-                    itemBuilder: (context, index) => _BuyerTicketTile(
+                    itemBuilder: (context, index) => _BuyerEventTile(
                       client: widget.client,
-                      ticket: tickets[index],
-                      onOpen: () => _openTicket(tickets[index]),
+                      tickets: groups[index],
+                      onOpen: () => _openEventTickets(groups[index]),
                     ),
                   ),
                 ),
@@ -132,13 +118,106 @@ class _BuyerUpcomingEventsPageState extends State<BuyerUpcomingEventsPage> {
     );
   }
 
-  void _openTicket(CampyTicket ticket) {
+  void _openEventTickets(List<CampyTicket> tickets) {
+    if (tickets.isEmpty) return;
     Navigator.of(context).push<void>(
       MaterialPageRoute<void>(
-        builder: (_) => EventTicketPage(client: widget.client, ticket: ticket),
+        builder: (_) =>
+            _EventTicketsPage(client: widget.client, tickets: tickets),
       ),
     );
   }
+}
+
+class _BuyerEventTile extends StatelessWidget {
+  const _BuyerEventTile({
+    required this.client,
+    required this.tickets,
+    required this.onOpen,
+  });
+
+  final SupabaseClient client;
+  final List<CampyTicket> tickets;
+  final VoidCallback onOpen;
+
+  @override
+  Widget build(BuildContext context) {
+    final first = tickets.first;
+    final poster = eventPosterUrl(client, first.posterPath);
+    final active = tickets.where((ticket) => !ticket.isExpired).length;
+    return Card(
+      clipBehavior: Clip.antiAlias,
+      child: ListTile(
+        onTap: onOpen,
+        contentPadding: const EdgeInsets.all(12),
+        leading: ClipRRect(
+          borderRadius: BorderRadius.circular(10),
+          child: SizedBox(
+            width: 58,
+            height: 58,
+            child: poster == null
+                ? const ColoredBox(
+                    color: _navy,
+                    child: Icon(Icons.celebration_rounded, color: Colors.white),
+                  )
+                : CampyImage(
+                    poster,
+                    fit: BoxFit.cover,
+                    errorWidget: const ColoredBox(
+                      color: _navy,
+                      child: Icon(
+                        Icons.celebration_rounded,
+                        color: Colors.white,
+                      ),
+                    ),
+                  ),
+          ),
+        ),
+        title: Text(
+          first.eventTitle,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: const TextStyle(fontWeight: FontWeight.w900),
+        ),
+        subtitle: Text(
+          '${formatEventDate(first.eventStartsAt)}\n'
+          '${tickets.length} ${tickets.length == 1 ? 'ticket' : 'tickets'}'
+          '${active == 0 ? ' · expired' : ''}',
+        ),
+        isThreeLine: true,
+        trailing: const Icon(Icons.chevron_right_rounded),
+      ),
+    );
+  }
+}
+
+class _EventTicketsPage extends StatelessWidget {
+  const _EventTicketsPage({required this.client, required this.tickets});
+
+  final SupabaseClient client;
+  final List<CampyTicket> tickets;
+
+  @override
+  Widget build(BuildContext context) => Scaffold(
+    appBar: AppBar(title: Text(tickets.first.eventTitle)),
+    body: ListView.separated(
+      padding: const EdgeInsets.fromLTRB(16, 16, 16, 28),
+      itemCount: tickets.length,
+      separatorBuilder: (_, _) => const SizedBox(height: 12),
+      itemBuilder: (context, index) {
+        final ticket = tickets[index];
+        return _BuyerTicketTile(
+          client: client,
+          ticket: ticket,
+          onOpen: () => Navigator.of(context).push<void>(
+            MaterialPageRoute<void>(
+              builder: (_) => EventTicketPage(client: client, ticket: ticket),
+            ),
+          ),
+        );
+      },
+    ),
+  );
 }
 
 /// The buyer's tickets plus whether they came from the offline cache.
@@ -195,10 +274,17 @@ class _BuyerTicketTile extends StatelessWidget {
                   children: [
                     Row(
                       children: [
-                        TicketTypeBadge(ticketType: ticket.ticketType, compact: true),
+                        TicketTypeBadge(
+                          ticketType: ticket.ticketType,
+                          compact: true,
+                        ),
                         const Spacer(),
                         if (ticket.isRedeemed)
-                          const Icon(Icons.verified_rounded, size: 16, color: _teal)
+                          const Icon(
+                            Icons.verified_rounded,
+                            size: 16,
+                            color: _teal,
+                          )
                         else if (ticket.isExpired)
                           Icon(
                             Icons.event_busy_rounded,
@@ -239,9 +325,7 @@ class _BuyerTicketTile extends StatelessWidget {
   }
 
   Widget _thumbFallback() => const DecoratedBox(
-    decoration: BoxDecoration(
-      gradient: LinearGradient(colors: [_navy, _teal]),
-    ),
+    decoration: BoxDecoration(gradient: LinearGradient(colors: [_navy, _teal])),
     child: Icon(Icons.celebration_rounded, color: Colors.white),
   );
 }
@@ -264,21 +348,23 @@ class HostUpcomingEventsPage extends StatefulWidget {
 class _HostUpcomingEventsPageState extends State<HostUpcomingEventsPage> {
   late Future<_HostEventsData> _data = _load();
 
-  @override
-  void initState() {
-    super.initState();
-    unawaited(OfflineCache.warmUp());
-  }
-
   Future<_HostEventsData> _load() async {
+    final userId = widget.client.auth.currentUser?.id;
+    if (userId == null) {
+      return const _HostEventsData(events: [], tickets: []);
+    }
     try {
       final service = EventsService(client: widget.client);
       final events = await service.hostedEvents();
       final tickets = await service.ticketsForHost();
-      _cacheEvents(events);
+      unawaited(
+        EventOfflineCache.writeHostedEvents(userId, [
+          for (final event in events) event.toCacheJson(),
+        ]),
+      );
       return _HostEventsData(events: events, tickets: tickets);
     } catch (_) {
-      final cached = _readCachedEvents();
+      final cached = await _readCachedEvents(userId);
       if (cached.isEmpty) rethrow;
       return _HostEventsData(
         events: cached,
@@ -288,33 +374,11 @@ class _HostUpcomingEventsPageState extends State<HostUpcomingEventsPage> {
     }
   }
 
-  /// Persists [events] so they survive a later offline launch. Best-effort:
-  /// never throws, so caching can't break the live path.
-  void _cacheEvents(List<CampyEvent> events) {
-    try {
-      unawaited(
-        OfflineCache.put(OfflineCacheKeys.upcomingEvents, [
-          for (final event in events) event.toCacheJson(),
-        ]),
-      );
-    } catch (_) {
-      // Caching must never break the live path.
-    }
-  }
-
   /// The last saved events, or an empty list when nothing is cached.
-  List<CampyEvent> _readCachedEvents() {
-    try {
-      final rows = OfflineCache.readList(OfflineCacheKeys.upcomingEvents);
-      if (rows == null) return const [];
-      return [
-        for (final row in rows)
-          if (row is Map) CampyEvent.fromCacheJson(row.cast<String, dynamic>()),
-      ];
-    } catch (_) {
-      return const [];
-    }
-  }
+  Future<List<CampyEvent>> _readCachedEvents(String userId) async => [
+    for (final row in await EventOfflineCache.readHostedEvents(userId))
+      CampyEvent.fromCacheJson(row),
+  ];
 
   @override
   Widget build(BuildContext context) {
@@ -357,7 +421,8 @@ class _HostUpcomingEventsPageState extends State<HostUpcomingEventsPage> {
               return const _Message(
                 icon: Icons.event_outlined,
                 title: 'No events yet',
-                message: 'Post an event from the sell page to start selling tickets.',
+                message:
+                    'Post an event from the sell page to start selling tickets.',
               );
             }
             return Column(
@@ -381,6 +446,7 @@ class _HostUpcomingEventsPageState extends State<HostUpcomingEventsPage> {
                             earnedUgx: data.earnedFor(event.id),
                             sold: data.soldFor(event.id),
                             onScan: () => _openScanner(event: event),
+                            onOpen: () => _showEventActions(event),
                           ),
                         ),
                     ],
@@ -404,6 +470,44 @@ class _HostUpcomingEventsPageState extends State<HostUpcomingEventsPage> {
         ),
       ),
     );
+  }
+
+  Future<void> _showEventActions(CampyEvent event) async {
+    final action = await showModalBottomSheet<String>(
+      context: context,
+      showDragHandle: true,
+      builder: (context) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            ListTile(
+              leading: const Icon(Icons.edit_outlined),
+              title: const Text('Edit event'),
+              onTap: () => Navigator.pop(context, 'edit'),
+            ),
+            ListTile(
+              leading: const Icon(Icons.qr_code_scanner_rounded),
+              title: const Text('Scan tickets'),
+              onTap: () => Navigator.pop(context, 'scan'),
+            ),
+            const SizedBox(height: 8),
+          ],
+        ),
+      ),
+    );
+    if (!mounted) return;
+    if (action == 'scan') {
+      _openScanner(event: event);
+    } else if (action == 'edit') {
+      final updated = await Navigator.of(context).push<bool>(
+        MaterialPageRoute<bool>(
+          builder: (_) => EventFormPage(client: widget.client, event: event),
+        ),
+      );
+      if (updated == true && mounted) {
+        setState(() => _data = _load());
+      }
+    }
   }
 
   Widget _summaryCard(BuildContext context, _HostEventsData data) {
@@ -443,7 +547,12 @@ class _HostUpcomingEventsPageState extends State<HostUpcomingEventsPage> {
     );
   }
 
-  Widget _summaryStat(ThemeData theme, String label, String value, IconData icon) {
+  Widget _summaryStat(
+    ThemeData theme,
+    String label,
+    String value,
+    IconData icon,
+  ) {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -477,6 +586,7 @@ class _HostEventTile extends StatelessWidget {
     required this.earnedUgx,
     required this.sold,
     required this.onScan,
+    required this.onOpen,
   });
 
   final SupabaseClient client;
@@ -484,6 +594,7 @@ class _HostEventTile extends StatelessWidget {
   final int earnedUgx;
   final int sold;
   final VoidCallback onScan;
+  final VoidCallback onOpen;
 
   @override
   Widget build(BuildContext context) {
@@ -498,123 +609,128 @@ class _HostEventTile extends StatelessWidget {
         ? '$sold sold'
         : '$sold sold · $remaining left';
 
-    return Container(
-      padding: const EdgeInsets.all(12),
-      decoration: BoxDecoration(
-        color: theme.colorScheme.surface,
+    return Material(
+      color: theme.colorScheme.surface,
+      borderRadius: BorderRadius.circular(16),
+      child: InkWell(
+        onTap: onOpen,
         borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: _navy.withValues(alpha: 0.08)),
-      ),
-      child: Row(
-        children: [
-          ClipRRect(
-            borderRadius: BorderRadius.circular(12),
-            child: SizedBox(
-              width: 64,
-              height: 64,
-              child: poster == null
-                  ? _thumbFallback()
-                  : CampyImage(
-                      poster,
-                      fit: BoxFit.cover,
-                      errorWidget: _thumbFallback(),
-                    ),
-            ),
+        child: Container(
+          padding: const EdgeInsets.all(12),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(16),
+            border: Border.all(color: _navy.withValues(alpha: 0.08)),
           ),
-          const SizedBox(width: 14),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  event.title,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(
-                    color: _navy,
-                    fontWeight: FontWeight.w900,
-                    fontSize: 15,
-                  ),
-                ),
-                const SizedBox(height: 2),
-                Text(
-                  formatEventDate(event.startsAt),
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: theme.textTheme.bodySmall?.copyWith(
-                    color: _navy.withValues(alpha: 0.6),
-                  ),
-                ),
-                const SizedBox(height: 6),
-                Row(
-                  children: [
-                    Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 8,
-                        vertical: 3,
-                      ),
-                      decoration: BoxDecoration(
-                        color: _orange.withValues(alpha: 0.12),
-                        borderRadius: BorderRadius.circular(30),
-                      ),
-                      child: Text(
-                        statusLabel,
-                        style: const TextStyle(
-                          color: _orange,
-                          fontWeight: FontWeight.w800,
-                          fontSize: 11,
+          child: Row(
+            children: [
+              ClipRRect(
+                borderRadius: BorderRadius.circular(12),
+                child: SizedBox(
+                  width: 64,
+                  height: 64,
+                  child: poster == null
+                      ? _thumbFallback()
+                      : CampyImage(
+                          poster,
+                          fit: BoxFit.cover,
+                          errorWidget: _thumbFallback(),
                         ),
+                ),
+              ),
+              const SizedBox(width: 14),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      event.title,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        color: _navy,
+                        fontWeight: FontWeight.w900,
+                        fontSize: 15,
                       ),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      formatEventDate(event.startsAt),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: theme.textTheme.bodySmall?.copyWith(
+                        color: _navy.withValues(alpha: 0.6),
+                      ),
+                    ),
+                    const SizedBox(height: 6),
+                    Row(
+                      children: [
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 8,
+                            vertical: 3,
+                          ),
+                          decoration: BoxDecoration(
+                            color: _orange.withValues(alpha: 0.12),
+                            borderRadius: BorderRadius.circular(30),
+                          ),
+                          child: Text(
+                            statusLabel,
+                            style: const TextStyle(
+                              color: _orange,
+                              fontWeight: FontWeight.w800,
+                              fontSize: 11,
+                            ),
+                          ),
+                        ),
+                      ],
                     ),
                   ],
                 ),
-              ],
-            ),
-          ),
-          const SizedBox(width: 10),
-          Column(
-            crossAxisAlignment: CrossAxisAlignment.end,
-            children: [
-              Text(
-                'Earned',
-                style: TextStyle(
-                  color: _navy.withValues(alpha: 0.45),
-                  fontSize: 10,
-                  fontWeight: FontWeight.w800,
-                  letterSpacing: 0.6,
-                ),
               ),
-              Text(
-                formatUgx(earnedUgx),
-                style: const TextStyle(
-                  color: _navy,
-                  fontWeight: FontWeight.w900,
-                  fontSize: 14,
-                ),
-              ),
-              const SizedBox(height: 8),
-              TextButton.icon(
-                onPressed: onScan,
-                icon: const Icon(Icons.qr_code_scanner_rounded, size: 16),
-                label: const Text('Scan'),
-                style: TextButton.styleFrom(
-                  padding: const EdgeInsets.symmetric(horizontal: 8),
-                  minimumSize: const Size(0, 32),
-                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                  foregroundColor: _teal,
-                ),
+              const SizedBox(width: 10),
+              Column(
+                crossAxisAlignment: CrossAxisAlignment.end,
+                children: [
+                  Text(
+                    'Earned',
+                    style: TextStyle(
+                      color: _navy.withValues(alpha: 0.45),
+                      fontSize: 10,
+                      fontWeight: FontWeight.w800,
+                      letterSpacing: 0.6,
+                    ),
+                  ),
+                  Text(
+                    formatUgx(earnedUgx),
+                    style: const TextStyle(
+                      color: _navy,
+                      fontWeight: FontWeight.w900,
+                      fontSize: 14,
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  TextButton.icon(
+                    onPressed: onScan,
+                    icon: const Icon(Icons.qr_code_scanner_rounded, size: 16),
+                    label: const Text('Scan'),
+                    style: TextButton.styleFrom(
+                      padding: const EdgeInsets.symmetric(horizontal: 8),
+                      minimumSize: const Size(0, 32),
+                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                      foregroundColor: _teal,
+                    ),
+                  ),
+                ],
               ),
             ],
           ),
-        ],
+        ),
       ),
     );
   }
 
   Widget _thumbFallback() => const DecoratedBox(
-    decoration: BoxDecoration(
-      gradient: LinearGradient(colors: [_navy, _teal]),
-    ),
+    decoration: BoxDecoration(gradient: LinearGradient(colors: [_navy, _teal])),
     child: Icon(Icons.celebration_rounded, color: Colors.white),
   );
 }

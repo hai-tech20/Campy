@@ -41,11 +41,19 @@ with other members.
 
 ## 4. Transactions between members
 
-Campy is a platform that connects buyers and sellers; it is not a party to any
-deal and does not buy, sell or hold items or money. Payments are arranged
-directly between members and are not processed inside the app at this time. All
-prices are shown in Ugandan shillings (UGX). You are responsible for inspecting
-items, agreeing the price, and completing the exchange safely.
+Campy connects buyers and sellers but is not a party to the underlying sale and
+does not guarantee an item's quality, safety or delivery. Campy wallet deposits
+and mobile-money payments are processed through Ssentezo. All prices are shown
+in Ugandan shillings (UGX).
+
+Campy charges a 3.5% service fee, added on top of the requested amount, when a
+member sends wallet funds to another member or withdraws wallet funds to mobile
+money. The app shows the fee and total amount to be deducted before the member
+confirms; the fee is rounded to the nearest whole UGX. The fee does not apply
+to wallet deposits, purchases, product advertising charges, or fee-free
+transfers and payouts made by Campy administrators. Provider fees, if any, are
+separate. You are responsible for checking the recipient, amount and
+mobile-money details before confirming a transaction.
 
 ## 5. Meetup locations and safety
 

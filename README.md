@@ -32,6 +32,20 @@ key. The same key can be passed ad hoc with
 
 Run the widget tests with `flutter test`.
 
+## Vercel Environment Variables
+
+The web build and the Open Graph API route accept `SUPABASE_PUBLISHABLE_KEY`.
+Set it in Vercel under **Settings → Environment Variables** for Production,
+Preview, and Development to override the public fallback key in the app. It is
+a publishable key protected by Supabase RLS, not a server secret. The Supabase
+project URL is already configured in the code.
+
+`APP_APK_URL`, `APP_IOS_URL`, `APP_WINDOWS_URL`, and `APP_MACOS_URL` are optional
+build-time links. The Android download URL already has a default. Do not put a
+Supabase service-role key, Firebase service-account JSON, Ssentezo credentials,
+or other private secrets in Vercel; those belong in the relevant Supabase Edge
+Function secrets.
+
 ## Supabase Setup
 
 The project URL is `https://kjgkvhvbabzgdladsqci.supabase.co`. In the Supabase
@@ -65,6 +79,50 @@ Dashboard, open **SQL Editor** and run the SQL files in this order:
     — vendor shops, promotional campaigns, and the ad review queue.
 14. [`supabase/rent_listings_migration.sql`](supabase/rent_listings_migration.sql)
     — the `is_rent` flag for rental listings (clothes, cameras, cars).
+15. [`supabase/product_advertising_migration.sql`](supabase/product_advertising_migration.sql)
+    — paid 72-hour product spotlight ads, stock guards, and automatic ad removal.
+16. [`supabase/product_advertising_options_migration.sql`](supabase/product_advertising_options_migration.sql)
+    — popup-only or bundled product ads, four-slot limits, and the 5% bundle discount.
+17. [`supabase/listing_promotions_analytics_migration.sql`](supabase/listing_promotions_analytics_migration.sql)
+    — seller-set discounts, discounted checkout pricing, and hourly ad analytics.
+18. [`supabase/campy_official_inbox_migration.sql`](supabase/campy_official_inbox_migration.sql)
+    — authenticated Campy Official group messages with private sender-owned image uploads.
+19. [`supabase/event_management_migration.sql`](supabase/event_management_migration.sql)
+    — host event editing, reminders at the 24-hour mark, and server-enforced ticket expiry.
+    Run after `events_tickets_wallet_migration.sql` and `community_social_migration.sql`.
+20. [`supabase/chat_inbox_improvements_migration.sql`](supabase/chat_inbox_improvements_migration.sql)
+    — consolidates each member pair into one chat and adds Campy Official unread tracking.
+    Run after the commerce notifications, push/wanted, chat vendor fixes, and Campy Official inbox migrations.
+21. [`supabase/usernames_mentions_migration.sql`](supabase/usernames_mentions_migration.sql)
+    — unique public usernames, username validation, and server-enforced 30-day changes.
+    Run after `registration_profiles_migration.sql` and `commerce_notifications_migration.sql`.
+22. [`supabase/campy_support_inbox_migration.sql`](supabase/campy_support_inbox_migration.sql)
+    — sets the dedicated verified Campy Support profile, routes admin and welcome
+    messages through it, and prevents members from replying. Run after
+    `admin_platform_migration.sql`, `push_welcome_wanted_migration.sql`, and
+    `chat_inbox_improvements_migration.sql`.
+
+### Product reviews
+
+After the existing Supabase migrations, run
+[`supabase/final_marketplace_rules_migration.sql`](supabase/final_marketplace_rules_migration.sql)
+to create the product-review table and rating totals. Then run
+[`supabase/product_reviews_public_migration.sql`](supabase/product_reviews_public_migration.sql)
+to enable safe public reviewer display and purchase-verified review writes.
+
+### Offline availability
+
+Campy keeps recent marketplace listings, wanted posts, event/ticket details, and
+chat history available from the device cache. Business account type and event
+ticket/event caches are scoped to each account; ticket QR data uses protected
+device storage and survives account switching. Private chat caches are cleared
+on sign-out; unsent text messages retry after reconnecting. Payments, orders,
+event edits, ticket scans, and photo uploads still require a live connection so
+their server-side checks and storage writes cannot be skipped.
+
+The event-management migration reschedules `campy-event-reminders` to run every
+minute. Enable `pg_cron` for Supabase to deliver 24-hour reminders through the
+notifications/push integration.
 
 `pg_trgm` must be enabled under **Database > Extensions** before step 5; the
 migration detects its schema and wraps `similarity()` accordingly.
@@ -149,16 +207,28 @@ routes notification taps to listings, chats, Wanted posts, or profiles.
 
 ## Ssentezo wallet payments
 
-Ssentezo credentials must be Supabase Edge secrets:
+The Flutter app continues to call the `ssentezo-gateway` Supabase Edge
+Function. That function authenticates app requests and forwards them to the
+Node relay in [`ssentezo-relay`](ssentezo-relay); no Flutter endpoint or client
+code change is needed.
 
-- `SSENTEZO_API_USER`
-- `SSENTEZO_API_KEY`
+Keep `SSENTEZO_API_USER` and `SSENTEZO_API_KEY` as Supabase Edge secrets. Set
+`RELAY_SHARED_SECRET` on the VM and the matching `SSENTEZO_RELAY_TOKEN` Supabase
+Edge secret. Set `SSENTEZO_RELAY_URL` to the relay's HTTPS origin (without a
+path). Do not put these values in Flutter or source control, or send them over
+unencrypted public HTTP.
 
-Do not put these values in Flutter or source control. Do not use the supplied
-signing secret as a replacement for the API key. The public API uses HTTP Basic
-authentication and no callback signature is documented. Every callback must call
-the status endpoint and only then update a wallet or order.
+For the outbound-IP allowlist you identified, submit the bare IP
+`9.205.253.52` only, with no scheme, port, or path, after Azure confirms the
+public IP resource is static. The relay binds to loopback on port 3000; expose
+it through HTTPS instead of opening port 3000 publicly.
 
-Deploy `supabase/functions/ssentezo-gateway`. Test in a SANDBOX merchant account
-first, then switch to LIVE only after callback URLs and status verification are
-working. The base URL is `https://wallet.ssentezo.com/api`.
+The public API uses HTTP Basic authentication. Ssentezo documents callback
+requests as unsigned, sent once, and not retried; callbacks must be treated only
+as a signal and verified through the status endpoint before updating a wallet or
+order. Use the [official developer documentation](https://wallet.ssentezo.com/developers/getting-started)
+and [webhook guide](https://wallet.ssentezo.com/developers/webhooks).
+
+Deploy `supabase/functions/ssentezo-gateway` after the relay is configured.
+Test in a SANDBOX merchant account first, then switch to LIVE only after
+callback URLs and status verification are working.

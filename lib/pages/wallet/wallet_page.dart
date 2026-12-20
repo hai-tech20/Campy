@@ -44,6 +44,12 @@ class _WalletPageState extends State<WalletPage> {
   WalletService get _wallet => WalletService(client: widget.client);
 
   Future<_WalletData> _load() async {
+    try {
+      await _wallet.reconcilePendingWithdrawals();
+    } catch (error, stackTrace) {
+      debugPrint('Wallet withdrawal status reconciliation failed: $error');
+      debugPrintStack(stackTrace: stackTrace);
+    }
     final account = await _wallet.account();
     final transactions = await _wallet.transactions();
     return _WalletData(account: account, transactions: transactions);
@@ -68,10 +74,8 @@ class _WalletPageState extends State<WalletPage> {
   Future<void> _deposit() async {
     final ok = await Navigator.of(context).push<bool>(
       MaterialPageRoute<bool>(
-        builder: (_) => _MomoMovementPage(
-          client: widget.client,
-          kind: _MomoKind.deposit,
-        ),
+        builder: (_) =>
+            _MomoMovementPage(client: widget.client, kind: _MomoKind.deposit),
       ),
     );
     if (ok == true) {
@@ -85,14 +89,12 @@ class _WalletPageState extends State<WalletPage> {
     if (!ready || !mounted) return;
     final ok = await Navigator.of(context).push<bool>(
       MaterialPageRoute<bool>(
-        builder: (_) => _MomoMovementPage(
-          client: widget.client,
-          kind: _MomoKind.withdraw,
-        ),
+        builder: (_) =>
+            _MomoMovementPage(client: widget.client, kind: _MomoKind.withdraw),
       ),
     );
     if (ok == true) {
-      _snack('Withdrawal sent to mobile money.');
+      _snack('Withdrawal status updated. Check your transactions.');
       await _refresh();
     }
   }
@@ -142,7 +144,7 @@ class _WalletPageState extends State<WalletPage> {
                   'Transactions',
                   style: Theme.of(context).textTheme.titleMedium?.copyWith(
                     fontWeight: FontWeight.w900,
-                    color: _navy,
+                    color: Theme.of(context).colorScheme.onSurface,
                   ),
                 ),
                 const SizedBox(height: 8),
@@ -152,7 +154,9 @@ class _WalletPageState extends State<WalletPage> {
                     child: Text(
                       'Deposits, transfers, sales and withdrawals will show up here.',
                       textAlign: TextAlign.center,
-                      style: TextStyle(color: _navy.withValues(alpha: 0.6)),
+                      style: TextStyle(
+                        color: Theme.of(context).colorScheme.onSurfaceVariant,
+                      ),
                     ),
                   )
                 else
@@ -252,12 +256,13 @@ class _WalletPageState extends State<WalletPage> {
 
   Widget _accountCard(WalletAccount account) {
     final number = account.accountNumber;
+    final scheme = Theme.of(context).colorScheme;
     return Container(
       padding: const EdgeInsets.all(16),
       decoration: BoxDecoration(
         color: Theme.of(context).colorScheme.surface,
         borderRadius: BorderRadius.circular(18),
-        border: Border.all(color: _navy.withValues(alpha: 0.08)),
+        border: Border.all(color: scheme.outlineVariant),
       ),
       child: Row(
         children: [
@@ -290,7 +295,7 @@ class _WalletPageState extends State<WalletPage> {
                 Text(
                   'Account number',
                   style: TextStyle(
-                    color: _navy.withValues(alpha: 0.6),
+                    color: scheme.onSurfaceVariant,
                     fontWeight: FontWeight.w700,
                     fontSize: 12,
                   ),
@@ -298,8 +303,8 @@ class _WalletPageState extends State<WalletPage> {
                 const SizedBox(height: 4),
                 Text(
                   number.isEmpty ? '—' : _spaced(number),
-                  style: const TextStyle(
-                    color: _navy,
+                  style: TextStyle(
+                    color: scheme.onSurface,
                     fontWeight: FontWeight.w900,
                     fontSize: 18,
                     letterSpacing: 0.4,
@@ -309,7 +314,7 @@ class _WalletPageState extends State<WalletPage> {
                 Text(
                   'Someone can scan this code to confirm it is yours before they send money.',
                   style: TextStyle(
-                    color: _navy.withValues(alpha: 0.6),
+                    color: scheme.onSurfaceVariant,
                     fontSize: 12,
                     height: 1.35,
                   ),
@@ -324,7 +329,7 @@ class _WalletPageState extends State<WalletPage> {
                         },
                   icon: const Icon(Icons.copy_rounded, size: 16),
                   label: const Text('Copy number'),
-                  style: TextButton.styleFrom(foregroundColor: _teal),
+                  style: TextButton.styleFrom(foregroundColor: scheme.primary),
                 ),
               ],
             ),
@@ -336,14 +341,15 @@ class _WalletPageState extends State<WalletPage> {
 
   Widget _transactionTile(WalletTransaction tx) {
     final credit = tx.direction == 'credit';
-    final color = credit ? _teal : _orange;
+    final scheme = Theme.of(context).colorScheme;
+    final color = credit ? scheme.primary : scheme.error;
     return Container(
       margin: const EdgeInsets.only(bottom: 10),
       padding: const EdgeInsets.all(12),
       decoration: BoxDecoration(
         color: Theme.of(context).colorScheme.surface,
         borderRadius: BorderRadius.circular(14),
-        border: Border.all(color: _navy.withValues(alpha: 0.07)),
+        border: Border.all(color: scheme.outlineVariant),
       ),
       child: Row(
         children: [
@@ -363,8 +369,8 @@ class _WalletPageState extends State<WalletPage> {
                       : tx.description,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(
-                    color: _navy,
+                  style: TextStyle(
+                    color: scheme.onSurface,
                     fontWeight: FontWeight.w800,
                     fontSize: 13.5,
                   ),
@@ -373,7 +379,7 @@ class _WalletPageState extends State<WalletPage> {
                 Text(
                   '${_sourceLabel(tx.source)} · ${formatEventDay(tx.createdAt)}',
                   style: TextStyle(
-                    color: _navy.withValues(alpha: 0.55),
+                    color: scheme.onSurfaceVariant,
                     fontSize: 11.5,
                   ),
                 ),
@@ -446,8 +452,9 @@ class _ActionButton extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
     return Material(
-      color: _navy.withValues(alpha: 0.05),
+      color: scheme.surfaceContainerHighest,
       borderRadius: BorderRadius.circular(14),
       child: InkWell(
         onTap: onTap,
@@ -456,12 +463,12 @@ class _ActionButton extends StatelessWidget {
           padding: const EdgeInsets.symmetric(vertical: 14),
           child: Column(
             children: [
-              Icon(icon, color: _navy, size: 20),
+              Icon(icon, color: scheme.onSurface, size: 20),
               const SizedBox(height: 6),
               Text(
                 label,
-                style: const TextStyle(
-                  color: _navy,
+                style: TextStyle(
+                  color: scheme.onSurface,
                   fontWeight: FontWeight.w800,
                   fontSize: 13,
                 ),
@@ -481,19 +488,20 @@ class _Message extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
     return ListView(
       padding: const EdgeInsets.fromLTRB(32, 80, 32, 32),
       children: [
         Icon(
           Icons.account_balance_wallet_outlined,
           size: 52,
-          color: _navy.withValues(alpha: 0.25),
+          color: scheme.onSurfaceVariant.withValues(alpha: 0.65),
         ),
         const SizedBox(height: 16),
         Text(
           text,
           textAlign: TextAlign.center,
-          style: TextStyle(color: _navy.withValues(alpha: 0.7)),
+          style: TextStyle(color: scheme.onSurfaceVariant),
         ),
       ],
     );
@@ -519,6 +527,7 @@ class _MomoMovementPageState extends State<_MomoMovementPage> {
   MomoNetwork? _network;
   bool _busy = false;
   String? _error;
+  String? _pendingReference;
 
   bool get _deposit => widget.kind == _MomoKind.deposit;
 
@@ -538,7 +547,17 @@ class _MomoMovementPageState extends State<_MomoMovementPage> {
     final amount = int.tryParse(_amount.text.replaceAll(RegExp(r'\D'), ''));
     final phone = _phone.text.trim();
     if (amount == null || amount < 500) {
-      setState(() => _error = 'Enter at least UGX 500.');
+      setState(
+        () => _error = _deposit
+            ? 'Enter at least UGX 500.'
+            : 'Withdraw at least UGX 500.',
+      );
+      return;
+    }
+    if (!_deposit && amount > 7000000) {
+      setState(
+        () => _error = 'You can withdraw up to UGX 7,000,000 at a time.',
+      );
       return;
     }
     if (phone.replaceAll(RegExp(r'\D'), '').length < 9) {
@@ -577,6 +596,14 @@ class _MomoMovementPageState extends State<_MomoMovementPage> {
         );
       }
       if (mounted) Navigator.of(context).pop(true);
+    } on PaymentPendingException catch (error) {
+      if (mounted) {
+        setState(() {
+          _busy = false;
+          _pendingReference = error.reference;
+          _error = error.message;
+        });
+      }
     } on PaymentDeclinedException catch (error) {
       if (mounted) {
         setState(() {
@@ -588,7 +615,12 @@ class _MomoMovementPageState extends State<_MomoMovementPage> {
       if (mounted) {
         setState(() {
           _busy = false;
-          _error = error.message;
+          _error = _friendlyWalletError(
+            error,
+            fallback: _deposit
+                ? 'Could not complete the deposit. Please check the details.'
+                : 'Could not complete the withdrawal. Please check your balance and details.',
+          );
         });
       }
     } catch (_) {
@@ -603,9 +635,55 @@ class _MomoMovementPageState extends State<_MomoMovementPage> {
     }
   }
 
+  Future<void> _checkPendingStatus() async {
+    final reference = _pendingReference;
+    if (reference == null || _busy) return;
+    setState(() => _busy = true);
+    try {
+      var checkFailed = false;
+      try {
+        await widget.client.functions.invoke(
+          'ssentezo-gateway',
+          body: {'action': 'status', 'externalReference': reference},
+        );
+      } on FunctionException {
+        checkFailed = true;
+      }
+      final pending = await widget.client.rpc('wallet_pending_withdrawals');
+      final stillPending =
+          pending is List &&
+          pending.any(
+            (row) => row is Map && row['external_reference'] == reference,
+          );
+      if (!mounted) return;
+      if (!stillPending) {
+        Navigator.of(context).pop(true);
+        return;
+      }
+      setState(() {
+        _busy = false;
+        _error = checkFailed
+            ? 'Could not check the status just now. Try again shortly.'
+            : 'Your withdrawal is still processing. Do not retry it yet.';
+      });
+    } catch (_) {
+      if (mounted) {
+        setState(() {
+          _busy = false;
+          _error = 'Could not check the status just now. Try again shortly.';
+        });
+      }
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final network = _resolved;
+    final scheme = Theme.of(context).colorScheme;
+    final amount = int.tryParse(_amount.text);
+    final withdrawalFee = !_deposit && amount != null && amount > 0
+        ? WalletService.feeUgx(amount)
+        : 0;
     return Scaffold(
       appBar: AppBar(title: Text(_deposit ? 'Deposit' : 'Withdraw')),
       body: ListView(
@@ -615,18 +693,27 @@ class _MomoMovementPageState extends State<_MomoMovementPage> {
             _deposit
                 ? 'Add money from MTN or Airtel. Confirm the prompt on that phone.'
                 : 'Send money from your Campy wallet to MTN or Airtel.',
-            style: TextStyle(color: _navy.withValues(alpha: 0.7), height: 1.4),
+            style: TextStyle(color: scheme.onSurfaceVariant, height: 1.4),
           ),
           const SizedBox(height: 18),
           TextField(
             controller: _amount,
             keyboardType: TextInputType.number,
             inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+            onChanged: (_) => setState(() {}),
             decoration: const InputDecoration(
               labelText: 'Amount (UGX)',
               prefixIcon: Icon(Icons.payments_outlined),
             ),
           ),
+          if (!_deposit && amount != null && amount > 0) ...[
+            const SizedBox(height: 10),
+            _FeeBreakdown(
+              amount: amount,
+              fee: withdrawalFee,
+              total: amount + withdrawalFee,
+            ),
+          ],
           const SizedBox(height: 12),
           TextField(
             controller: _phone,
@@ -645,7 +732,7 @@ class _MomoMovementPageState extends State<_MomoMovementPage> {
           Text(
             'Network',
             style: TextStyle(
-              color: _navy.withValues(alpha: 0.7),
+              color: scheme.onSurfaceVariant,
               fontWeight: FontWeight.w800,
             ),
           ),
@@ -675,9 +762,17 @@ class _MomoMovementPageState extends State<_MomoMovementPage> {
               ),
             ),
           ],
+          if (_pendingReference != null) ...[
+            const SizedBox(height: 8),
+            OutlinedButton.icon(
+              onPressed: _busy ? null : _checkPendingStatus,
+              icon: const Icon(Icons.refresh_rounded),
+              label: const Text('Check withdrawal status'),
+            ),
+          ],
           const SizedBox(height: 22),
           FilledButton(
-            onPressed: _busy ? null : _submit,
+            onPressed: _busy || _pendingReference != null ? null : _submit,
             style: FilledButton.styleFrom(
               backgroundColor: _orange,
               minimumSize: const Size.fromHeight(50),
@@ -699,6 +794,71 @@ class _MomoMovementPageState extends State<_MomoMovementPage> {
   }
 }
 
+String _friendlyWalletError(Object error, {required String fallback}) {
+  if (error is! PostgrestException) return fallback;
+  final message = error.message.toLowerCase();
+  if (message.contains('pin')) return 'That PIN is incorrect. Try again.';
+  if (message.contains('balance') || message.contains('insufficient')) {
+    return 'Your wallet balance is not enough for this amount and fee.';
+  }
+  if (message.contains('already processing')) {
+    return 'A withdrawal is already processing. Check its status before trying again.';
+  }
+  if (message.contains('yourself')) {
+    return 'You cannot send money to your own account.';
+  }
+  if (message.contains('no campy account')) {
+    return 'No Campy account matches that number.';
+  }
+  if (message.contains('mobile money number')) {
+    return 'Enter a valid mobile money number.';
+  }
+  if (message.contains('choose mtn or airtel')) {
+    return 'Choose MTN or Airtel.';
+  }
+  if (message.contains('withdraw between')) {
+    return 'Withdraw between UGX 500 and UGX 7,000,000.';
+  }
+  return fallback;
+}
+
+class _FeeBreakdown extends StatelessWidget {
+  const _FeeBreakdown({
+    required this.amount,
+    required this.fee,
+    required this.total,
+  });
+
+  final int amount;
+  final int fee;
+  final int total;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return Container(
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: scheme.secondaryContainer,
+        borderRadius: BorderRadius.circular(14),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text('Amount: ${formatUgx(amount)}'),
+          const SizedBox(height: 4),
+          Text('Campy fee (3.5%): ${formatUgx(fee)}'),
+          const Divider(height: 16),
+          Text(
+            'Total deducted: ${formatUgx(total)}',
+            style: const TextStyle(fontWeight: FontWeight.w900),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
 class _NetworkChoice extends StatelessWidget {
   const _NetworkChoice({
     required this.network,
@@ -712,6 +872,7 @@ class _NetworkChoice extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
     return Expanded(
       child: Material(
         color: selected ? _orange.withValues(alpha: 0.08) : Colors.transparent,
@@ -724,7 +885,7 @@ class _NetworkChoice extends StatelessWidget {
             decoration: BoxDecoration(
               borderRadius: BorderRadius.circular(14),
               border: Border.all(
-                color: selected ? _orange : _navy.withValues(alpha: 0.12),
+                color: selected ? _orange : scheme.outlineVariant,
                 width: selected ? 2 : 1,
               ),
             ),
@@ -735,8 +896,8 @@ class _NetworkChoice extends StatelessWidget {
                 Expanded(
                   child: Text(
                     network == MomoNetwork.mtn ? 'MTN' : 'Airtel',
-                    style: const TextStyle(
-                      color: _navy,
+                    style: TextStyle(
+                      color: scheme.onSurface,
                       fontWeight: FontWeight.w900,
                     ),
                   ),
@@ -819,7 +980,10 @@ class _TransferPageState extends State<_TransferPage> {
       if (!mounted) return;
       setState(() {
         _busy = false;
-        _error = error.message;
+        _error = _friendlyWalletError(
+          error,
+          fallback: 'Could not look up that account.',
+        );
       });
     } catch (_) {
       if (!mounted) return;
@@ -864,7 +1028,11 @@ class _TransferPageState extends State<_TransferPage> {
       if (mounted) {
         setState(() {
           _busy = false;
-          _error = error.message;
+          _error = _friendlyWalletError(
+            error,
+            fallback:
+                'The transfer could not be completed. Check your balance and try again.',
+          );
         });
       }
     } catch (_) {
@@ -881,6 +1049,8 @@ class _TransferPageState extends State<_TransferPage> {
   Widget build(BuildContext context) {
     final lookup = _lookup;
     final verified = lookup != null && !lookup.isSelf;
+    final amount = int.tryParse(_amount.text);
+    final scheme = Theme.of(context).colorScheme;
     return Scaffold(
       appBar: AppBar(title: const Text('Send money')),
       body: ListView(
@@ -888,7 +1058,7 @@ class _TransferPageState extends State<_TransferPage> {
         children: [
           Text(
             'Scan their wallet code or type the account number. Campy shows the owner’s name so you can confirm it before the money leaves.',
-            style: TextStyle(color: _navy.withValues(alpha: 0.7), height: 1.4),
+            style: TextStyle(color: scheme.onSurfaceVariant, height: 1.4),
           ),
           const SizedBox(height: 18),
           TextField(
@@ -924,16 +1094,26 @@ class _TransferPageState extends State<_TransferPage> {
             enabled: verified,
             keyboardType: TextInputType.number,
             inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+            onChanged: (_) => setState(() {}),
             decoration: const InputDecoration(
               labelText: 'Amount (UGX)',
               prefixIcon: Icon(Icons.payments_outlined),
             ),
           ),
+          if (verified && amount != null && amount > 0) ...[
+            const SizedBox(height: 10),
+            _FeeBreakdown(
+              amount: amount,
+              fee: WalletService.feeUgx(amount),
+              total: amount + WalletService.feeUgx(amount),
+            ),
+          ],
           const SizedBox(height: 12),
           TextField(
             controller: _note,
             enabled: verified,
             textCapitalization: TextCapitalization.sentences,
+            maxLength: 120,
             decoration: const InputDecoration(
               labelText: 'Note (optional)',
               prefixIcon: Icon(Icons.notes_outlined),
@@ -981,13 +1161,14 @@ class _RecipientCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final name = (lookup.name ?? '').trim();
+    final scheme = Theme.of(context).colorScheme;
     return Container(
       width: double.infinity,
       padding: const EdgeInsets.all(14),
       decoration: BoxDecoration(
         color: lookup.isSelf
-            ? _orange.withValues(alpha: 0.1)
-            : _teal.withValues(alpha: 0.1),
+            ? scheme.errorContainer
+            : scheme.secondaryContainer,
         borderRadius: BorderRadius.circular(14),
       ),
       child: Row(
@@ -996,7 +1177,9 @@ class _RecipientCard extends StatelessWidget {
             backgroundColor: Colors.white,
             child: Icon(
               lookup.isSelf ? Icons.person_off_outlined : Icons.person_rounded,
-              color: lookup.isSelf ? _orange : _teal,
+              color: lookup.isSelf
+                  ? scheme.onErrorContainer
+                  : scheme.onSecondaryContainer,
             ),
           ),
           const SizedBox(width: 12),
@@ -1008,15 +1191,15 @@ class _RecipientCard extends StatelessWidget {
                   lookup.isSelf
                       ? 'This is your account'
                       : (name.isEmpty ? 'Campy member' : name),
-                  style: const TextStyle(
-                    color: _navy,
+                  style: TextStyle(
+                    color: scheme.onSurface,
                     fontWeight: FontWeight.w900,
                   ),
                 ),
                 const SizedBox(height: 2),
                 Text(
                   _spaced(lookup.accountNumber),
-                  style: TextStyle(color: _navy.withValues(alpha: 0.65)),
+                  style: TextStyle(color: scheme.onSurfaceVariant),
                 ),
               ],
             ),

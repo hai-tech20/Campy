@@ -47,6 +47,7 @@ app.*.map.json
 # Local Supabase build config (holds the publishable/anon key). Never commit.
 dart_defines.json
 .env
+ssentezo-relay_key.pem
 
 # Android release signing. Never commit the keystore or its credentials.
 android/key.properties

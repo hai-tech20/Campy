@@ -1,5 +1,4 @@
 import 'package:flutter/material.dart';
-import 'package:url_launcher/url_launcher.dart';
 
 import '../services/app_update_service.dart';
 
@@ -7,10 +6,7 @@ const _orange = Color(0xFFF36B21);
 const _navy = Color(0xFF172746);
 
 /// Shows a non-blocking "Update available" card. Returns when dismissed.
-Future<void> showAppUpdateDialog(
-  BuildContext context,
-  AppUpdateInfo info,
-) {
+Future<void> showAppUpdateDialog(BuildContext context, AppUpdateInfo info) {
   return showDialog<void>(
     context: context,
     barrierDismissible: false,
@@ -29,9 +25,10 @@ Future<void> showAppUpdateDialog(
         ],
       ),
       content: Text(
-        'Campy ${info.latestVersion} is ready. You are on '
-        '${info.currentVersion}. Download the update to get the newest '
-        'features and fixes.',
+        'Campy ${info.latestVersion} (build ${info.latestBuildNumber}) is ready. '
+        'You are on ${info.currentVersion} (build ${info.currentBuildNumber}). '
+        'Download the APK, then open it and confirm Install. Android requires '
+        'your approval to install updates.',
         style: TextStyle(color: _navy.withValues(alpha: 0.75), height: 1.45),
       ),
       actions: [
@@ -61,25 +58,17 @@ class _UpdateButtonState extends State<_UpdateButton> {
     if (_launching) return;
     setState(() => _launching = true);
     try {
-      final uri = Uri.tryParse(widget.info.downloadUrl);
-      if (uri == null || !uri.hasScheme) throw const FormatException('invalid update URL');
-      final canLaunch = await canLaunchUrl(uri);
-      if (!canLaunch) throw Exception('No app can open this update link');
-      final launched = await launchUrl(
-        uri,
-        mode: LaunchMode.externalApplication,
-      );
-      if (!launched) throw Exception('The update link did not open');
+      await openAppUpdateDownload(widget.info.downloadUrl);
       if (mounted) Navigator.of(context).pop();
     } catch (error) {
+      debugPrint('Campy update download could not be opened: $error');
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-          content: Text('Could not start the update: $error'),
-          action: SnackBarAction(
-            label: 'Retry',
-            onPressed: _launchUpdate,
+          content: const Text(
+            'Could not open the APK download. Check your connection and retry.',
           ),
+          action: SnackBarAction(label: 'Retry', onPressed: _launchUpdate),
         ),
       );
       setState(() => _launching = false);
@@ -97,6 +86,6 @@ class _UpdateButtonState extends State<_UpdateButton> {
             child: CircularProgressIndicator(strokeWidth: 2),
           )
         : const Icon(Icons.download_rounded),
-    label: Text(_launching ? 'Opening...' : 'Download update'),
+    label: Text(_launching ? 'Opening...' : 'Download APK'),
   );
 }

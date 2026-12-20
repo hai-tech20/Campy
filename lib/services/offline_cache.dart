@@ -107,6 +107,24 @@ class OfflineCache {
     }
   }
 
+  /// Removes entries matching a Campy cache-key prefix.
+  static Future<void> removeWithPrefix(String prefix) async {
+    try {
+      final prefs = await _ensurePrefs();
+      if (prefs == null) return;
+      final normalized = _normalize(prefix);
+      final keys = prefs
+          .getKeys()
+          .where((key) => key.startsWith(normalized))
+          .toList();
+      for (final key in keys) {
+        await prefs.remove(key);
+      }
+    } catch (_) {
+      // Cache cleanup must not prevent sign-out.
+    }
+  }
+
   /// Appends a small pending-write queue item and keeps history bounded.
   static Future<void> queueJson(String key, Map<String, dynamic> value) async {
     try {
@@ -170,4 +188,6 @@ class OfflineCacheKeys {
   static const String notifications = 'campy_cache_notifications';
   static const String tickets = 'campy_cache_tickets';
   static const String upcomingEvents = 'campy_cache_upcoming_events';
+  static String accountTypeFor(String userId) =>
+      'campy_cache_account_type_$userId';
 }

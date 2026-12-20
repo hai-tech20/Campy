@@ -31,6 +31,8 @@
 //                                push_tokens with the RLS bypass.
 //   FCM_SERVICE_ACCOUNT        — the Firebase service-account JSON (as a
 //                                string) used to sign the FCM OAuth2 token.
+//   PUSH_WEBHOOK_SECRET        — shared with the database Vault secret used by
+//                                push_webhook_migration.sql.
 
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 
@@ -52,7 +54,7 @@ const FCM_SCOPE = "https://www.googleapis.com/auth/firebase.messaging";
 const CORS_HEADERS: Record<string, string> = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Headers":
-    "authorization, x-client-info, apikey, content-type",
+    "authorization, x-client-info, apikey, content-type, x-campy-webhook, x-campy-broadcast",
   "Access-Control-Allow-Methods": "POST, OPTIONS",
 };
 
@@ -189,10 +191,13 @@ async function fetchPushTokens(
 
 /** Compute the in-app deep-link path for a notification record. */
 function deepLinkPath(record: Row): string {
+  const data = asObject(record.data);
+  const explicitPath = asString(data.path);
+  if (explicitPath) return explicitPath;
+
   const listingId = asString(record.listing_id);
   if (listingId) return `listing/${listingId}`;
 
-  const data = asObject(record.data);
   const wantedId = asString(data.wanted_post_id);
   if (wantedId) return `wanted/${wantedId}`;
 
@@ -333,7 +338,16 @@ Deno.serve(async (req: Request): Promise<Response> => {
     }
   }
 
+  const webhookSecret = Deno.env.get("PUSH_WEBHOOK_SECRET");
+  if (
+    !webhookSecret ||
+    req.headers.get("x-campy-webhook") !== webhookSecret
+  ) {
+    return json(401, { error: "Webhook is not authorized" });
+  }
+
   const record = asObject(body.record);
+  const recordData = asObject(record.data);
   const recipientId = asString(record.recipient_id);
   const title = asString(record.title);
   const notificationBody = asString(record.body) ?? "";
@@ -361,6 +375,15 @@ Deno.serve(async (req: Request): Promise<Response> => {
     }
     if (asString(record.conversation_id)) {
       data.conversation_id = String(record.conversation_id);
+    }
+    for (const key of [
+      "message_id",
+      "wanted_post_id",
+      "comment_id",
+      "official_message_id",
+    ]) {
+      const value = asString(recordData[key]);
+      if (value) data[key] = value;
     }
 
     let sent = 0;

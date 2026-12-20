@@ -41,10 +41,8 @@ String ticketTypeLabel(String value) => switch (value) {
 };
 
 /// Turns a stored amount into the "UGX 5,000" label used across the app.
-String formatUgx(num value) => 'UGX ${value.round().toString().replaceAllMapped(
-  RegExp(r'\B(?=(\d{3})+(?!\d))'),
-  (_) => ',',
-)}';
+String formatUgx(num value) =>
+    'UGX ${value.round().toString().replaceAllMapped(RegExp(r'\B(?=(\d{3})+(?!\d))'), (_) => ',')}';
 
 /// Public URL for a stored event poster, or null when there is no poster.
 String? eventPosterUrl(SupabaseClient client, String? posterPath) {
@@ -55,8 +53,18 @@ String? eventPosterUrl(SupabaseClient client, String? posterPath) {
 /// Human date + time label, e.g. "Mar 5, 2026 · 6:30 PM".
 String formatEventDate(DateTime d) {
   const months = [
-    'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
-    'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec',
+    'Jan',
+    'Feb',
+    'Mar',
+    'Apr',
+    'May',
+    'Jun',
+    'Jul',
+    'Aug',
+    'Sep',
+    'Oct',
+    'Nov',
+    'Dec',
   ];
   final hour = d.hour == 0 ? 12 : (d.hour > 12 ? d.hour - 12 : d.hour);
   final minute = d.minute.toString().padLeft(2, '0');
@@ -67,8 +75,18 @@ String formatEventDate(DateTime d) {
 /// Short date label, e.g. "Mar 5".
 String formatEventDay(DateTime d) {
   const months = [
-    'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
-    'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec',
+    'Jan',
+    'Feb',
+    'Mar',
+    'Apr',
+    'May',
+    'Jun',
+    'Jul',
+    'Aug',
+    'Sep',
+    'Oct',
+    'Nov',
+    'Dec',
   ];
   return '${months[d.month - 1]} ${d.day}';
 }
@@ -145,7 +163,9 @@ class CampyEvent {
           DateTime.tryParse(row['starts_at'] as String? ?? '')?.toLocal() ??
           DateTime.now(),
       salesCloseAt:
-          DateTime.tryParse(row['sales_close_at'] as String? ?? '')?.toLocal() ??
+          DateTime.tryParse(
+            row['sales_close_at'] as String? ?? '',
+          )?.toLocal() ??
           DateTime.now(),
       posterPath: row['poster_path'] as String?,
       ticketPriceUgx: (row['ticket_price_ugx'] as num?)?.round() ?? 0,
@@ -165,7 +185,7 @@ class CampyEvent {
       'id,host_id,title,description,event_type,location,pickup_location,'
       'starts_at,sales_close_at,poster_path,ticket_price_ugx,'
       'early_bird_price_ugx,early_bird_until,couples_price_ugx,max_tickets,'
-      'seats_sold,status,profiles!host_id(name)';
+      'seats_sold,status';
 
   CampyEvent copyWith({String? posterPath}) => CampyEvent(
     id: id,
@@ -221,8 +241,7 @@ class CampyEvent {
     location: json['location'] as String?,
     pickupLocation: json['pickup_location'] as String?,
     startsAt:
-        DateTime.tryParse(json['starts_at'] as String? ?? '') ??
-        DateTime.now(),
+        DateTime.tryParse(json['starts_at'] as String? ?? '') ?? DateTime.now(),
     salesCloseAt:
         DateTime.tryParse(json['sales_close_at'] as String? ?? '') ??
         DateTime.now(),
@@ -282,7 +301,8 @@ class CampyTicket {
   final DateTime? redeemedAt;
 
   bool get isRedeemed => status == 'redeemed';
-  bool get isExpired => DateTime.now().isAfter(eventStartsAt.add(const Duration(days: 1)));
+  bool get isExpired =>
+      !DateTime.now().isBefore(eventStartsAt.add(const Duration(hours: 24)));
 
   factory CampyTicket.fromRow(Map<String, dynamic> row) {
     final event = row['events'];
@@ -306,7 +326,9 @@ class CampyTicket {
           ? (event['title'] as String? ?? 'Event')
           : 'Event',
       eventStartsAt: event is Map
-          ? (DateTime.tryParse(event['starts_at'] as String? ?? '')?.toLocal() ??
+          ? (DateTime.tryParse(
+                  event['starts_at'] as String? ?? '',
+                )?.toLocal() ??
                 DateTime.now())
           : DateTime.now(),
       eventLocation: event is Map ? event['location'] as String? : null,
@@ -384,6 +406,7 @@ class PaymentRequest {
     required this.name,
     required this.reference,
     this.description = '',
+    this.operationId,
   });
 
   final int amountUgx;
@@ -391,17 +414,20 @@ class PaymentRequest {
   final String name;
   final String reference;
   final String description;
+  final String? operationId;
 }
 
 /// The outcome of a charge attempt.
 class PaymentResult {
   const PaymentResult({
     required this.success,
+    this.pending = false,
     this.providerReference,
     this.message,
   });
 
   final bool success;
+  final bool pending;
   final String? providerReference;
   final String? message;
 }
@@ -421,7 +447,8 @@ class PlaceholderPaymentGateway implements PaymentGateway {
   @override
   Future<PaymentResult> charge(PaymentRequest request) async {
     await Future<void>.delayed(const Duration(milliseconds: 600));
-    final ref = 'SIM-${request.reference}-${DateTime.now().millisecondsSinceEpoch}';
+    final ref =
+        'SIM-${request.reference}-${DateTime.now().millisecondsSinceEpoch}';
     return PaymentResult(success: true, providerReference: ref);
   }
 }
@@ -440,6 +467,7 @@ class SsentezoGateway implements PaymentGateway {
         'ssentezo-gateway',
         body: {
           'action': isWithdrawal ? 'withdraw' : 'deposit',
+          if (request.operationId != null) 'operationId': request.operationId,
           'externalReference': request.reference,
           'amount': request.amountUgx,
           'msisdn': request.phone,
@@ -449,39 +477,62 @@ class SsentezoGateway implements PaymentGateway {
       );
       final payload = response.data;
       if (payload is! Map) {
-        return const PaymentResult(success: false, message: 'Ssentezo returned no response');
+        return PaymentResult(
+          success: false,
+          pending: isWithdrawal,
+          providerReference: request.reference,
+          message: isWithdrawal
+              ? 'We could not confirm your withdrawal. Check its status before trying again.'
+              : 'Ssentezo returned no response.',
+        );
       }
       final result = payload['result'];
       if (result is! Map) {
-        return const PaymentResult(success: false, message: 'Ssentezo returned no transaction');
+        return const PaymentResult(
+          success: false,
+          pending: true,
+          message:
+              'We could not confirm the payment status. Check again before retrying.',
+        );
       }
       final data = result['data'];
       final reference = data is Map
           ? data['externalReference']?.toString()
           : null;
-      final status = data is Map
-          ? data['transactionStatus']?.toString()
-          : null;
+      final status = data is Map ? data['transactionStatus']?.toString() : null;
       if (status == 'SUCCEEDED') {
         return PaymentResult(success: true, providerReference: reference);
       }
       if (status == 'PENDING') {
-        return const PaymentResult(
+        return PaymentResult(
           success: false,
-          message: 'Payment is pending approval. Check status before retrying.',
+          pending: true,
+          providerReference: request.reference,
+          message: isWithdrawal
+              ? 'Your withdrawal is processing. Do not retry it yet.'
+              : 'Your payment is processing. Do not retry it yet.',
         );
       }
-      final error = result['error'];
-      final message = error is Map
-          ? error['message']?.toString()
-          : 'Ssentezo payment failed';
-      return PaymentResult(success: false, message: message);
-    } on FunctionException catch (error) {
-      return PaymentResult(success: false, message: error.reasonPhrase);
-    } catch (_) {
       return const PaymentResult(
         success: false,
-        message: 'Could not connect to Ssentezo. Please try again.',
+        message:
+            'Ssentezo could not complete the payment. Check the details and try again.',
+      );
+    } on FunctionException {
+      return PaymentResult(
+        success: false,
+        pending: isWithdrawal,
+        message: isWithdrawal
+            ? 'We could not confirm your withdrawal. Check its status before trying again.'
+            : 'Could not reach the payment service. Please try again.',
+      );
+    } catch (_) {
+      return PaymentResult(
+        success: false,
+        pending: isWithdrawal,
+        message: isWithdrawal
+            ? 'We could not confirm your withdrawal. Check its status before trying again.'
+            : 'Could not connect to Ssentezo. Please try again.',
       );
     }
   }
@@ -501,7 +552,10 @@ class EventsService {
   final SupabaseClient client;
 
   /// Live events for the home page and the browse list.
-  Future<List<CampyEvent>> upcomingEvents({String? universityId, int limit = 20}) async {
+  Future<List<CampyEvent>> upcomingEvents({
+    String? universityId,
+    int limit = 20,
+  }) async {
     var query = client
         .from('events')
         .select(CampyEvent.selectColumns)
@@ -594,6 +648,40 @@ class EventsService {
     return id as String;
   }
 
+  /// Updates a hosted event without changing the existing ticket records.
+  Future<void> updateEvent({
+    required String eventId,
+    required String title,
+    required String description,
+    required String eventType,
+    String? location,
+    String? pickupLocation,
+    required DateTime startsAt,
+    required int ticketPriceUgx,
+    int? earlyBirdPriceUgx,
+    DateTime? earlyBirdUntil,
+    int? couplesPriceUgx,
+    int? maxTickets,
+  }) async {
+    await client.rpc(
+      'update_event',
+      params: {
+        'p_event_id': eventId,
+        'p_title': title,
+        'p_description': description,
+        'p_event_type': eventType,
+        'p_location': location,
+        'p_pickup_location': pickupLocation,
+        'p_starts_at': startsAt.toUtc().toIso8601String(),
+        'p_ticket_price': ticketPriceUgx,
+        'p_early_bird_price': earlyBirdPriceUgx,
+        'p_early_bird_until': earlyBirdUntil?.toUtc().toIso8601String(),
+        'p_couples_price': couplesPriceUgx,
+        'p_max_tickets': maxTickets,
+      },
+    );
+  }
+
   /// Uploads the poster and points the event at it.
   Future<String> uploadPoster({
     required String userId,
@@ -606,11 +694,7 @@ class EventsService {
       folder: 'events/$eventId',
       name: 'poster_${DateTime.now().millisecondsSinceEpoch}.jpg',
     );
-    await storage.upload(
-      path: path,
-      bytes: bytes,
-      contentType: 'image/jpeg',
-    );
+    await storage.upload(path: path, bytes: bytes, contentType: 'image/jpeg');
     await client.rpc(
       'set_event_poster',
       params: {'p_event_id': eventId, 'p_poster_path': path},
@@ -704,14 +788,15 @@ class EventTicketQuote {
   final bool soldOut;
   final int? remaining;
 
-  factory EventTicketQuote.fromRpc(Map<String, dynamic> row) => EventTicketQuote(
-    ticketType: row['ticket_type'] as String? ?? 'individual',
-    unitPriceUgx: (row['unit_price_ugx'] as num?)?.round() ?? 0,
-    seats: (row['seats'] as num?)?.toInt() ?? 1,
-    salesClosed: row['sales_closed'] == true,
-    soldOut: row['sold_out'] == true,
-    remaining: (row['remaining'] as num?)?.toInt(),
-  );
+  factory EventTicketQuote.fromRpc(Map<String, dynamic> row) =>
+      EventTicketQuote(
+        ticketType: row['ticket_type'] as String? ?? 'individual',
+        unitPriceUgx: (row['unit_price_ugx'] as num?)?.round() ?? 0,
+        seats: (row['seats'] as num?)?.toInt() ?? 1,
+        salesClosed: row['sales_closed'] == true,
+        soldOut: row['sold_out'] == true,
+        remaining: (row['remaining'] as num?)?.toInt(),
+      );
 }
 
 /// The result of scanning a ticket at the gate.
@@ -755,6 +840,15 @@ class ScanOutcome {
 class PaymentDeclinedException implements Exception {
   PaymentDeclinedException(this.message);
   final String message;
+  @override
+  String toString() => message;
+}
+
+class PaymentPendingException implements Exception {
+  PaymentPendingException(this.message, {this.reference});
+  final String message;
+  final String? reference;
+
   @override
   String toString() => message;
 }

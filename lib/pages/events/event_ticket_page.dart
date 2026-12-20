@@ -31,7 +31,8 @@ class _EventTicketPageState extends State<EventTicketPage> {
   bool _downloading = false;
 
   String? get _posterUrl =>
-      widget.posterUrl ?? eventPosterUrl(widget.client, widget.ticket.posterPath);
+      widget.posterUrl ??
+      eventPosterUrl(widget.client, widget.ticket.posterPath);
 
   Future<void> _download() async {
     if (_downloading) return;
@@ -98,8 +99,8 @@ class _EventTicketPageState extends State<EventTicketPage> {
                 const SizedBox(width: 10),
                 Expanded(
                   child: Text(
-                    'Show the QR code at the gate. It is unique to you and is '
-                    'marked as redeemed the moment it is scanned.',
+                    'Show the QR code at the gate. It stays valid until all '
+                    'ticket seats are scanned or 24 hours after the event starts.',
                     style: Theme.of(context).textTheme.bodySmall?.copyWith(
                       color: _navy.withValues(alpha: 0.7),
                     ),

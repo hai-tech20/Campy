@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
+import '../../services/event_offline_cache.dart';
 import '../../services/events_service.dart';
 import '../../services/wallet_service.dart';
 import '../../widgets/cached_image.dart';
@@ -16,10 +17,16 @@ const _teal = Color(0xFF2E8E86);
 /// The public event page: the poster, the details and the ticket purchase flow.
 /// The buyer pays with mobile money or their Campy wallet.
 class EventDetailPage extends StatefulWidget {
-  const EventDetailPage({super.key, required this.client, required this.event});
+  const EventDetailPage({
+    super.key,
+    required this.client,
+    required this.event,
+    this.onSignInRequired,
+  });
 
   final SupabaseClient client;
   final CampyEvent event;
+  final Future<void> Function()? onSignInRequired;
 
   @override
   State<EventDetailPage> createState() => _EventDetailPageState();
@@ -70,10 +77,9 @@ class _EventDetailPageState extends State<EventDetailPage> {
   Future<void> _loadQuote() async {
     setState(() => _loadingQuote = true);
     try {
-      final quote = await EventsService(client: widget.client).quote(
-        _event.id,
-        _ticketType,
-      );
+      final quote = await EventsService(
+        client: widget.client,
+      ).quote(_event.id, _ticketType);
       if (!mounted) return;
       setState(() {
         _quote = quote;
@@ -93,6 +99,14 @@ class _EventDetailPageState extends State<EventDetailPage> {
 
   Future<void> _pay() async {
     if (_paying) return;
+    if (widget.client.auth.currentUser == null) {
+      if (widget.onSignInRequired != null) {
+        await widget.onSignInRequired!.call();
+      } else {
+        _message('Sign in to buy tickets.', error: true);
+      }
+      return;
+    }
     final name = _nameController.text.trim();
     final phone = _phoneController.text.trim();
     if (name.length < 2) {
@@ -130,13 +144,14 @@ class _EventDetailPageState extends State<EventDetailPage> {
           amountUgx: amount,
         );
         if (pin == null || !mounted) return;
-        ticket = await PaymentsService(client: widget.client).payTicketWithWallet(
-          event: _event,
-          ticketType: _ticketType,
-          buyerName: name,
-          buyerPhone: phone,
-          pin: pin,
-        );
+        ticket = await PaymentsService(client: widget.client)
+            .payTicketWithWallet(
+              event: _event,
+              ticketType: _ticketType,
+              buyerName: name,
+              buyerPhone: phone,
+              pin: pin,
+            );
       } else {
         ticket = await EventsService(client: widget.client).purchaseTicket(
           event: _event,
@@ -159,6 +174,11 @@ class _EventDetailPageState extends State<EventDetailPage> {
   }
 
   Future<void> _showSuccess(CampyTicket ticket) async {
+    final userId = widget.client.auth.currentUser?.id;
+    if (userId != null) {
+      await EventOfflineCache.upsertBuyerTicket(userId, ticket.toCacheJson());
+    }
+    if (!mounted) return;
     await showDialog<void>(
       context: context,
       barrierDismissible: false,
@@ -246,12 +266,18 @@ class _EventDetailPageState extends State<EventDetailPage> {
                     ),
                   ),
                   const SizedBox(height: 14),
-                  _infoRow(Icons.event_rounded, formatEventDate(_event.startsAt)),
+                  _infoRow(
+                    Icons.event_rounded,
+                    formatEventDate(_event.startsAt),
+                  ),
                   if (_event.location != null && _event.location!.isNotEmpty)
                     _infoRow(Icons.place_outlined, _event.location!),
                   if (_event.pickupLocation != null &&
                       _event.pickupLocation!.isNotEmpty)
-                    _infoRow(Icons.directions_bus_outlined, _event.pickupLocation!),
+                    _infoRow(
+                      Icons.directions_bus_outlined,
+                      _event.pickupLocation!,
+                    ),
                   if (_event.description.isNotEmpty) ...[
                     const SizedBox(height: 14),
                     Text(
@@ -470,7 +496,8 @@ class _EventDetailPageState extends State<EventDetailPage> {
     final soldOut = quote?.soldOut ?? _event.soldOut;
     final price = quote?.unitPriceUgx ?? _event.ticketPriceUgx;
 
-    String label = 'Pay ${formatUgx(price)}';
+    final signedIn = widget.client.auth.currentUser != null;
+    String label = signedIn ? 'Pay ${formatUgx(price)}' : 'Sign in to buy';
     if (closed) label = 'Sales closed';
     if (soldOut && !closed) label = 'Sold out';
 
@@ -479,9 +506,7 @@ class _EventDetailPageState extends State<EventDetailPage> {
         padding: const EdgeInsets.fromLTRB(18, 12, 18, 12),
         decoration: BoxDecoration(
           color: theme.colorScheme.surface,
-          border: Border(
-            top: BorderSide(color: _navy.withValues(alpha: 0.08)),
-          ),
+          border: Border(top: BorderSide(color: _navy.withValues(alpha: 0.08))),
         ),
         child: Row(
           children: [
@@ -535,7 +560,6 @@ class _EventDetailPageState extends State<EventDetailPage> {
 }
 
 TextStyle? _eventBodyText(BuildContext context, {FontWeight? fontWeight}) =>
-    Theme.of(context).textTheme.bodyMedium?.copyWith(
-      color: _navy,
-      fontWeight: fontWeight,
-    );
+    Theme.of(
+      context,
+    ).textTheme.bodyMedium?.copyWith(color: _navy, fontWeight: fontWeight);

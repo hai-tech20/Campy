@@ -7,7 +7,6 @@ import '../vendor/admin_ads_page.dart';
 
 const _orange = Color(0xFFF36B21);
 const _navy = Color(0xFF172746);
-const _teal = Color(0xFF2E8E86);
 
 /// Campy admin hub: verify members and vendors, and watch the platform.
 ///
@@ -34,15 +33,21 @@ class _AdminHubPageState extends State<AdminHubPage>
 
   List<Map<String, dynamic>> _members = const [];
   Map<String, dynamic> _stats = const {};
+  Map<String, dynamic> _revenueStats = const {};
+  List<Map<String, dynamic>> _pendingPlatformPayouts = const [];
   List<Map<String, dynamic>> _broadcasts = const [];
   bool _loadingMembers = true;
   bool _loadingStats = true;
+  bool _loadingRevenue = true;
   bool _loadingBroadcasts = true;
   String? _membersError;
   String? _statsError;
+  String? _revenueError;
   String? _broadcastsError;
   String? _busyId;
+  String? _checkingPayoutId;
   bool _sending = false;
+  bool _platformBusy = false;
   String _audience = 'all';
 
   @override
@@ -50,6 +55,7 @@ class _AdminHubPageState extends State<AdminHubPage>
     super.initState();
     _loadMembers();
     _loadStats();
+    _loadRevenue();
     _loadBroadcasts();
   }
 
@@ -105,6 +111,36 @@ class _AdminHubPageState extends State<AdminHubPage>
         _loadingStats = false;
       });
     }
+  }
+
+  Future<void> _loadRevenue() async {
+    setState(() {
+      _loadingRevenue = true;
+      _revenueError = null;
+    });
+    try {
+      final result = await Future.wait([
+        _vendor.adminPlatformRevenueStats(),
+        _vendor.adminPendingPlatformPayouts(),
+      ]);
+      if (!mounted) return;
+      setState(() {
+        _revenueStats = result[0] as Map<String, dynamic>;
+        _pendingPlatformPayouts = result[1] as List<Map<String, dynamic>>;
+        _loadingRevenue = false;
+      });
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        _revenueError =
+            'Could not load platform revenue. Refresh to try again.';
+        _loadingRevenue = false;
+      });
+    }
+  }
+
+  Future<void> _refreshPlatform() async {
+    await Future.wait([_loadStats(), _loadRevenue()]);
   }
 
   /// Recent campy_announcement rows, newest first. Served by
@@ -191,7 +227,9 @@ class _AdminHubPageState extends State<AdminHubPage>
         systemAccount: member['is_system_account'] as bool? ?? false,
       );
       if (!mounted) return;
-      _notify(verified ? 'Verified. Badge is now live.' : 'Verification removed.');
+      _notify(
+        verified ? 'Verified. Badge is now live.' : 'Verification removed.',
+      );
       await _loadMembers();
     } catch (error) {
       if (!mounted) return;
@@ -201,35 +239,66 @@ class _AdminHubPageState extends State<AdminHubPage>
     }
   }
 
-  /// Marks (or unmarks) a member as the official Campy channel account. The
-  /// app's "Campy official" channel opens on the profile with
-  /// `is_system_account = true`, so this is what turns that channel on.
-  Future<void> _setOfficial(
-    Map<String, dynamic> member, {
-    required bool official,
-  }) async {
+  Future<void> _messageMember(Map<String, dynamic> member) async {
     final id = member['id'] as String?;
     if (id == null) return;
+    final controller = TextEditingController();
+    final body = await showDialog<String>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: Text('Message ${member['name'] as String? ?? 'member'}'),
+        content: TextField(
+          controller: controller,
+          autofocus: true,
+          minLines: 3,
+          maxLines: 7,
+          maxLength: 5000,
+          decoration: const InputDecoration(
+            hintText: 'Write a message from Campy Support',
+            border: OutlineInputBorder(),
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () =>
+                Navigator.of(dialogContext).pop(controller.text.trim()),
+            child: const Text('Send'),
+          ),
+        ],
+      ),
+    );
+    controller.dispose();
+    if (body == null || body.isEmpty) return;
+
     setState(() => _busyId = id);
     try {
-      await _vendor.setTrustFlags(
-        userId: id,
-        // The official account must also be verified to send official messages.
-        verified: official || (member['is_verified'] as bool? ?? false),
-        systemAccount: official,
-      );
+      await _vendor.adminMessageMember(recipientId: id, body: body);
       if (!mounted) return;
-      _notify(
-        official
-            ? 'This member is now the official Campy channel.'
-            : 'Official status removed.',
-      );
-      await _loadMembers();
+      _notify('Message sent from Campy Support.');
     } catch (error) {
       if (!mounted) return;
-      _notify('Action failed: $error');
+      _notify('Could not send message: $error');
     } finally {
       if (mounted) setState(() => _busyId = null);
+    }
+  }
+
+  Future<void> _rejectShop(Map<String, dynamic> member) async {
+    await _setShopStatus(member, 'rejected');
+    final ownerId = member['id'] as String?;
+    if (ownerId == null) return;
+    try {
+      await _vendor.adminMessageMember(
+        recipientId: ownerId,
+        body:
+            'Your shop verification request was not approved this time. Please continue using your Campy wallet and transacting responsibly on Campy. This activity can increase your chances of being verified in the future.',
+      );
+    } catch (_) {
+      // The shop status remains rejected even if the direct message fails.
     }
   }
 
@@ -278,6 +347,7 @@ class _AdminHubPageState extends State<AdminHubPage>
             onPressed: () {
               _loadMembers();
               _loadStats();
+              _loadRevenue();
               _loadBroadcasts();
             },
             icon: const Icon(Icons.refresh),
@@ -401,7 +471,7 @@ class _AdminHubPageState extends State<AdminHubPage>
                             const Icon(
                               Icons.verified_rounded,
                               size: 17,
-                              color: _teal,
+                              color: Color(0xFF16A34A),
                             ),
                           ],
                         ],
@@ -419,13 +489,19 @@ class _AdminHubPageState extends State<AdminHubPage>
                   ),
                 ),
                 if (official)
-                  const Padding(
-                    padding: EdgeInsets.only(left: 6),
+                  Padding(
+                    padding: const EdgeInsets.only(left: 6),
                     child: Chip(
-                      label: Text('Official', style: TextStyle(fontSize: 11)),
+                      label: Text(
+                        'Campy Support',
+                        style: theme.textTheme.labelSmall?.copyWith(
+                          color: theme.colorScheme.onSecondaryContainer,
+                          fontSize: 11,
+                        ),
+                      ),
                       visualDensity: VisualDensity.compact,
                       side: BorderSide.none,
-                      backgroundColor: Color(0xFFFFECDD),
+                      backgroundColor: theme.colorScheme.secondaryContainer,
                     ),
                   ),
               ],
@@ -434,7 +510,13 @@ class _AdminHubPageState extends State<AdminHubPage>
             Row(
               children: [
                 Expanded(
-                  child: verified
+                  child: official
+                      ? OutlinedButton.icon(
+                          onPressed: null,
+                          icon: Icon(Icons.verified_rounded),
+                          label: Text('Verified'),
+                        )
+                      : verified
                       ? OutlinedButton.icon(
                           onPressed: busy
                               ? null
@@ -452,21 +534,13 @@ class _AdminHubPageState extends State<AdminHubPage>
                 ),
                 const SizedBox(width: 8),
                 Expanded(
-                  child: official
-                      ? OutlinedButton.icon(
-                          onPressed: busy
-                              ? null
-                              : () => _setOfficial(member, official: false),
-                          icon: const Icon(Icons.shield_outlined),
-                          label: const Text('Official off'),
-                        )
-                      : TextButton.icon(
-                          onPressed: busy
-                              ? null
-                              : () => _setOfficial(member, official: true),
-                          icon: const Icon(Icons.shield_moon_outlined),
-                          label: const Text('Make official'),
-                        ),
+                  child: OutlinedButton.icon(
+                    onPressed: busy || official
+                        ? null
+                        : () => _messageMember(member),
+                    icon: const Icon(Icons.chat_bubble_outline_rounded),
+                    label: const Text('Message'),
+                  ),
                 ),
               ],
             ),
@@ -474,7 +548,11 @@ class _AdminHubPageState extends State<AdminHubPage>
               const Divider(height: 24),
               Row(
                 children: [
-                  const Icon(Icons.storefront_outlined, size: 18, color: _teal),
+                  Icon(
+                    Icons.storefront_outlined,
+                    size: 18,
+                    color: theme.colorScheme.primary,
+                  ),
                   const SizedBox(width: 8),
                   Expanded(
                     child: Column(
@@ -491,14 +569,26 @@ class _AdminHubPageState extends State<AdminHubPage>
                       ],
                     ),
                   ),
-                  if (shopStatus != 'verified')
-                    TextButton(
-                      onPressed: busy
-                          ? null
-                          : () => _setShopStatus(member, 'verified'),
-                      child: const Text('Verify shop'),
+                  if (shopStatus == 'pending')
+                    Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        TextButton(
+                          onPressed: busy
+                              ? null
+                              : () => _setShopStatus(member, 'verified'),
+                          child: const Text('Verify shop'),
+                        ),
+                        TextButton(
+                          onPressed: busy ? null : () => _rejectShop(member),
+                          style: TextButton.styleFrom(
+                            foregroundColor: Colors.red,
+                          ),
+                          child: const Text('Reject'),
+                        ),
+                      ],
                     )
-                  else
+                  else if (shopStatus == 'verified')
                     TextButton(
                       onPressed: busy
                           ? null
@@ -517,12 +607,6 @@ class _AdminHubPageState extends State<AdminHubPage>
   // --- Platform tab -------------------------------------------------------
 
   Widget _platformTab() {
-    if (_loadingStats) {
-      return const Center(child: CircularProgressIndicator());
-    }
-    if (_statsError != null) {
-      return _errorState(_statsError!);
-    }
     final members = _map(_stats['members']);
     final shops = _map(_stats['shops']);
     final listings = _map(_stats['listings']);
@@ -532,70 +616,292 @@ class _AdminHubPageState extends State<AdminHubPage>
     final reviews = _map(_stats['reviews']);
 
     return RefreshIndicator(
-      onRefresh: _loadStats,
+      onRefresh: _refreshPlatform,
       child: ListView(
         padding: const EdgeInsets.fromLTRB(16, 16, 16, 32),
         children: [
-          _sectionTitle('Members'),
-          _grid([
-            _statCard('${_int(members['total'])}', 'Total users'),
-            _statCard('${_int(members['verified'])}', 'Verified users'),
-            _statCard('${_int(members['joined_7d'])}', 'Joined (7 days)'),
-            _statCard('${_int(members['joined_30d'])}', 'Joined (30 days)'),
-          ]),
-          _sectionTitle('Products'),
-          _grid([
-            _statCard('${_int(listings['active'])}', 'Products available'),
-            _statCard('${_int(listings['available_units'])}', 'Units in stock'),
-            _statCard('${_int(listings['sold'])}', 'Products sold'),
-            _statCard('${_int(listings['deleted'])}', 'Removed'),
-          ]),
-          _sectionTitle('Orders'),
-          _grid([
-            _statCard('${_int(orders['pending'])}', 'Pending'),
-            _statCard('${_int(orders['accepted'])}', 'Accepted'),
-            _statCard('${_int(orders['completed'])}', 'Completed'),
-            _statCard('${_int(orders['sold_units'])}', 'Units sold'),
-            _statCard('${_int(orders['rejected'])}', 'Rejected'),
-            _statCard('${_int(orders['cancelled'])}', 'Cancelled'),
-          ]),
-          _sectionTitle('Seller spread (min / max per seller)'),
-          _grid([
-            _statCard('${_int(perSeller['min_sold'])}', 'Min products sold'),
-            _statCard('${_int(perSeller['max_sold'])}', 'Max products sold'),
-            _statCard('${_int(perSeller['min_available'])}', 'Min available'),
-            _statCard('${_int(perSeller['max_available'])}', 'Max available'),
-          ]),
-          _sectionTitle('Marketplace'),
-          _grid([
-            _statCard('${_int(shops['total'])}', 'Shops'),
-            _statCard('${_int(wanted['open'])}', 'Open wanted posts'),
-            _statCard('${_int(wanted['total'])}', 'Total wanted posts'),
-            _statCard('${_int(reviews['total'])}', 'Reviews'),
-            _statCard(_num(reviews['average']), 'Average rating'),
-          ]),
+          _platformRevenueSection(),
+          if (_loadingStats)
+            const Padding(
+              padding: EdgeInsets.all(24),
+              child: Center(child: CircularProgressIndicator()),
+            )
+          else if (_statsError != null)
+            _errorState(_statsError!)
+          else ...[
+            _sectionTitle('Members'),
+            _grid([
+              _statCard('${_int(members['total'])}', 'Total users'),
+              _statCard('${_int(members['verified'])}', 'Verified users'),
+              _statCard('${_int(members['joined_7d'])}', 'Joined (7 days)'),
+              _statCard('${_int(members['joined_30d'])}', 'Joined (30 days)'),
+            ]),
+            _sectionTitle('Products'),
+            _grid([
+              _statCard('${_int(listings['active'])}', 'Products available'),
+              _statCard(
+                '${_int(listings['available_units'])}',
+                'Units in stock',
+              ),
+              _statCard('${_int(listings['sold'])}', 'Products sold'),
+              _statCard('${_int(listings['deleted'])}', 'Removed'),
+            ]),
+            _sectionTitle('Orders'),
+            _grid([
+              _statCard('${_int(orders['pending'])}', 'Pending'),
+              _statCard('${_int(orders['accepted'])}', 'Accepted'),
+              _statCard('${_int(orders['completed'])}', 'Completed'),
+              _statCard('${_int(orders['sold_units'])}', 'Units sold'),
+              _statCard('${_int(orders['rejected'])}', 'Rejected'),
+              _statCard('${_int(orders['cancelled'])}', 'Cancelled'),
+            ]),
+            _sectionTitle('Seller spread (min / max per seller)'),
+            _grid([
+              _statCard('${_int(perSeller['min_sold'])}', 'Min products sold'),
+              _statCard('${_int(perSeller['max_sold'])}', 'Max products sold'),
+              _statCard('${_int(perSeller['min_available'])}', 'Min available'),
+              _statCard('${_int(perSeller['max_available'])}', 'Max available'),
+            ]),
+            _sectionTitle('Marketplace'),
+            _grid([
+              _statCard('${_int(shops['total'])}', 'Shops'),
+              _statCard('${_int(wanted['open'])}', 'Open wanted posts'),
+              _statCard('${_int(wanted['total'])}', 'Total wanted posts'),
+              _statCard('${_int(reviews['total'])}', 'Reviews'),
+              _statCard(_num(reviews['average']), 'Average rating'),
+            ]),
+          ],
         ],
       ),
     );
+  }
+
+  Widget _platformRevenueSection() {
+    final theme = Theme.of(context);
+    if (_loadingRevenue) {
+      return const Card(
+        child: Padding(
+          padding: EdgeInsets.all(20),
+          child: Center(child: CircularProgressIndicator()),
+        ),
+      );
+    }
+    if (_revenueError != null) {
+      return Card(
+        child: ListTile(
+          title: Text(_revenueError!),
+          trailing: IconButton(
+            tooltip: 'Retry',
+            onPressed: _loadRevenue,
+            icon: const Icon(Icons.refresh),
+          ),
+        ),
+      );
+    }
+
+    final available = _int(_revenueStats['available_ugx']);
+    final total = _int(_revenueStats['total_revenue_ugx']);
+    final rawDaily = _revenueStats['daily'];
+    final daily = rawDaily is List
+        ? rawDaily.map((point) => _map(point)).toList()
+        : const <Map<String, dynamic>>[];
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        _sectionTitle('Platform revenue'),
+        Card(
+          child: Padding(
+            padding: const EdgeInsets.all(16),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  _platformUgx(available),
+                  style: theme.textTheme.headlineSmall?.copyWith(
+                    color: theme.colorScheme.primary,
+                    fontSize: 26,
+                    fontWeight: FontWeight.w900,
+                  ),
+                ),
+                const Text('Available to the platform'),
+                const SizedBox(height: 8),
+                Text('Total revenue earned: ${_platformUgx(total)}'),
+                const SizedBox(height: 6),
+                const Text('Daily revenue · last 14 days'),
+                const SizedBox(height: 12),
+                _RevenueChart(points: daily),
+                const SizedBox(height: 14),
+                Wrap(
+                  spacing: 10,
+                  runSpacing: 8,
+                  children: [
+                    FilledButton.icon(
+                      onPressed: _platformBusy || available < 500
+                          ? null
+                          : _startPlatformPayout,
+                      icon: const Icon(Icons.account_balance_outlined),
+                      label: const Text('Withdraw revenue'),
+                      style: FilledButton.styleFrom(backgroundColor: _orange),
+                    ),
+                    OutlinedButton.icon(
+                      onPressed: _platformBusy || available < 1
+                          ? null
+                          : _sendPlatformFunds,
+                      icon: const Icon(Icons.send_rounded),
+                      label: const Text('Send to Campy wallet'),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        ),
+        if (_pendingPlatformPayouts.isNotEmpty) ...[
+          _sectionTitle('Payouts processing'),
+          for (final payout in _pendingPlatformPayouts)
+            Card(
+              child: ListTile(
+                title: Text(
+                  '${_platformUgx(_int(payout['amount_ugx']))} to ${payout['phone'] ?? 'mobile money'}',
+                ),
+                subtitle: Text(
+                  '${payout['network'] ?? 'Mobile money'} · ${payout['external_reference'] ?? ''}',
+                ),
+                trailing: IconButton(
+                  tooltip: 'Check payout status',
+                  onPressed: _checkingPayoutId == payout['id']
+                      ? null
+                      : () => _checkPlatformPayout(payout),
+                  icon: _checkingPayoutId == payout['id']
+                      ? const SizedBox(
+                          width: 18,
+                          height: 18,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                      : const Icon(Icons.refresh_rounded),
+                ),
+              ),
+            ),
+        ],
+      ],
+    );
+  }
+
+  Future<void> _startPlatformPayout() async {
+    final available = _int(_revenueStats['available_ugx']);
+    final input = await showDialog<_PlatformPayoutInput>(
+      context: context,
+      builder: (_) => _PlatformPayoutDialog(availableUgx: available),
+    );
+    if (input == null || !mounted) return;
+    setState(() => _platformBusy = true);
+    try {
+      final result = await _vendor.adminPlatformPayout(
+        amountUgx: input.amountUgx,
+        phone: input.phone,
+        network: input.network,
+      );
+      if (!mounted) return;
+      final status = result['status'];
+      _notify(
+        status == 'SUCCEEDED'
+            ? 'Platform payout completed.'
+            : status == 'FAILED'
+            ? 'Payout failed. The reserved revenue is available again.'
+            : 'Payout is processing. Check its status before trying again.',
+      );
+      await _loadRevenue();
+    } on PostgrestException catch (error) {
+      if (!mounted) return;
+      _notify(
+        _friendlyAdminWalletError(
+          error,
+          fallback: 'Could not start the platform payout.',
+        ),
+      );
+      await _loadRevenue();
+    } catch (_) {
+      if (!mounted) return;
+      _notify(
+        'Could not confirm the payout request. Check pending payouts before retrying.',
+      );
+      await _loadRevenue();
+    } finally {
+      if (mounted) setState(() => _platformBusy = false);
+    }
+  }
+
+  Future<void> _checkPlatformPayout(Map<String, dynamic> payout) async {
+    final id = payout['id']?.toString();
+    final reference = payout['external_reference']?.toString();
+    if (id == null || reference == null) return;
+    setState(() => _checkingPayoutId = id);
+    try {
+      final status = await _vendor.checkPlatformPayoutStatus(reference);
+      if (!mounted) return;
+      _notify(
+        status == 'SUCCEEDED'
+            ? 'Platform payout completed.'
+            : status == 'FAILED'
+            ? 'Payout failed. The reserved revenue is available again.'
+            : 'Payout is still processing. Do not retry it.',
+      );
+      await _loadRevenue();
+    } catch (_) {
+      if (!mounted) return;
+      _notify('Could not check the payout status. Try again shortly.');
+    } finally {
+      if (mounted) setState(() => _checkingPayoutId = null);
+    }
+  }
+
+  Future<void> _sendPlatformFunds() async {
+    final available = _int(_revenueStats['available_ugx']);
+    final input = await showDialog<_PlatformTransferInput>(
+      context: context,
+      builder: (_) => _PlatformTransferDialog(availableUgx: available),
+    );
+    if (input == null || !mounted) return;
+    setState(() => _platformBusy = true);
+    try {
+      await _vendor.adminPlatformTransfer(
+        accountNumber: input.accountNumber,
+        amountUgx: input.amountUgx,
+        note: input.note,
+      );
+      if (!mounted) return;
+      _notify('Funds sent to the Campy wallet. No fee was charged.');
+      await _loadRevenue();
+    } on PostgrestException catch (error) {
+      if (!mounted) return;
+      _notify(
+        _friendlyAdminWalletError(
+          error,
+          fallback: 'Could not send funds to that Campy wallet.',
+        ),
+      );
+    } catch (_) {
+      if (!mounted) return;
+      _notify('Could not send funds to that Campy wallet.');
+    } finally {
+      if (mounted) setState(() => _platformBusy = false);
+    }
   }
 
   Widget _sectionTitle(String title) => Padding(
     padding: const EdgeInsets.only(top: 8, bottom: 10),
     child: Text(
       title,
-      style: const TextStyle(
+      style: Theme.of(context).textTheme.titleMedium?.copyWith(
         fontWeight: FontWeight.w900,
-        fontSize: 16,
-        color: _navy,
+        color: Theme.of(context).colorScheme.onSurface,
       ),
     ),
   );
 
-  Widget _grid(List<Widget> cards) => Wrap(
-    spacing: 12,
-    runSpacing: 12,
-    children: cards,
-  );
+  Widget _grid(List<Widget> cards) =>
+      Wrap(spacing: 12, runSpacing: 12, children: cards);
 
   Widget _statCard(String value, String label) {
     final theme = Theme.of(context);
@@ -743,7 +1049,9 @@ class _AdminHubPageState extends State<AdminHubPage>
     final title = broadcast['title'] as String? ?? 'Announcement';
     final body = broadcast['body'] as String? ?? '';
     final createdAt = broadcast['created_at'] as String?;
-    final audience = _audienceLabel(_map(broadcast['data'])['audience'] as String?);
+    final audience = _audienceLabel(
+      _map(broadcast['data'])['audience'] as String?,
+    );
 
     return Card(
       margin: const EdgeInsets.only(bottom: 12),
@@ -766,10 +1074,16 @@ class _AdminHubPageState extends State<AdminHubPage>
                 ),
                 const SizedBox(width: 8),
                 Chip(
-                  label: Text(audience, style: const TextStyle(fontSize: 11)),
+                  label: Text(
+                    audience,
+                    style: theme.textTheme.labelSmall?.copyWith(
+                      color: theme.colorScheme.onSecondaryContainer,
+                      fontSize: 11,
+                    ),
+                  ),
                   visualDensity: VisualDensity.compact,
                   side: BorderSide.none,
-                  backgroundColor: const Color(0xFFFFECDD),
+                  backgroundColor: theme.colorScheme.secondaryContainer,
                 ),
               ],
             ),
@@ -780,9 +1094,16 @@ class _AdminHubPageState extends State<AdminHubPage>
             const SizedBox(height: 8),
             Row(
               children: [
-                const Icon(Icons.schedule, size: 14, color: _teal),
+                Icon(
+                  Icons.schedule,
+                  size: 14,
+                  color: theme.colorScheme.primary,
+                ),
                 const SizedBox(width: 4),
-                Text(_broadcastTime(createdAt), style: theme.textTheme.bodySmall),
+                Text(
+                  _broadcastTime(createdAt),
+                  style: theme.textTheme.bodySmall,
+                ),
               ],
             ),
           ],
@@ -833,13 +1154,17 @@ class _AdminHubPageState extends State<AdminHubPage>
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            const Icon(Icons.group_outlined, size: 56, color: _teal),
+            Icon(
+              Icons.group_outlined,
+              size: 56,
+              color: theme.colorScheme.primary,
+            ),
             const SizedBox(height: 16),
             Text(
               title,
               style: theme.textTheme.titleLarge?.copyWith(
                 fontWeight: FontWeight.w900,
-                color: _navy,
+                color: theme.colorScheme.onSurface,
               ),
             ),
             const SizedBox(height: 8),
@@ -876,5 +1201,338 @@ class _AdminHubPageState extends State<AdminHubPage>
           : rounded.toStringAsFixed(2);
     }
     return '0';
+  }
+}
+
+String _platformUgx(int value) {
+  final digits = value.toString();
+  final formatted = digits.replaceAllMapped(
+    RegExp(r'\B(?=(\d{3})+(?!\d))'),
+    (_) => ',',
+  );
+  return 'UGX $formatted';
+}
+
+String _friendlyAdminWalletError(
+  PostgrestException error, {
+  required String fallback,
+}) {
+  final message = error.message.toLowerCase();
+  if (message.contains('balance is too low')) {
+    return 'Platform revenue is not enough for that amount.';
+  }
+  if (message.contains('no campy account')) {
+    return 'No Campy account matches that number.';
+  }
+  if (message.contains('withdraw between')) {
+    return 'Enter an amount between UGX 500 and UGX 7,000,000.';
+  }
+  if (message.contains('mobile money number')) {
+    return 'Enter a valid mobile money number.';
+  }
+  if (message.contains('choose mtn or airtel')) {
+    return 'Choose MTN or Airtel.';
+  }
+  return fallback;
+}
+
+class _RevenueChart extends StatelessWidget {
+  const _RevenueChart({required this.points});
+
+  final List<Map<String, dynamic>> points;
+
+  @override
+  Widget build(BuildContext context) {
+    final barColor = Theme.of(context).colorScheme.primary;
+    final amounts = points
+        .map((point) => (point['amount_ugx'] as num?)?.toDouble() ?? 0)
+        .toList();
+    final maxAmount = amounts.fold<double>(
+      0,
+      (maximum, amount) => amount > maximum ? amount : maximum,
+    );
+    if (points.isEmpty) {
+      return const Padding(
+        padding: EdgeInsets.symmetric(vertical: 14),
+        child: Text('Revenue activity will appear here.'),
+      );
+    }
+
+    return SizedBox(
+      height: 110,
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          for (var index = 0; index < points.length; index++)
+            Expanded(
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 2),
+                child: Column(
+                  children: [
+                    Expanded(
+                      child: Align(
+                        alignment: Alignment.bottomCenter,
+                        child: Container(
+                          width: 12,
+                          height: maxAmount == 0
+                              ? 3.0
+                              : (amounts[index] / maxAmount * 68)
+                                    .clamp(3.0, 68.0)
+                                    .toDouble(),
+                          decoration: BoxDecoration(
+                            color: barColor,
+                            borderRadius: BorderRadius.circular(5),
+                          ),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 5),
+                    Text(
+                      (points[index]['day'] as String? ?? '').split('-').last,
+                      style: const TextStyle(fontSize: 9),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+class _PlatformPayoutInput {
+  const _PlatformPayoutInput({
+    required this.amountUgx,
+    required this.phone,
+    required this.network,
+  });
+
+  final int amountUgx;
+  final String phone;
+  final String network;
+}
+
+class _PlatformPayoutDialog extends StatefulWidget {
+  const _PlatformPayoutDialog({required this.availableUgx});
+
+  final int availableUgx;
+
+  @override
+  State<_PlatformPayoutDialog> createState() => _PlatformPayoutDialogState();
+}
+
+class _PlatformPayoutDialogState extends State<_PlatformPayoutDialog> {
+  final _formKey = GlobalKey<FormState>();
+  final _amount = TextEditingController();
+  final _phone = TextEditingController();
+  String _network = 'MTN Mobile Money';
+
+  @override
+  void dispose() {
+    _amount.dispose();
+    _phone.dispose();
+    super.dispose();
+  }
+
+  void _submit() {
+    if (!_formKey.currentState!.validate()) return;
+    Navigator.of(context).pop(
+      _PlatformPayoutInput(
+        amountUgx: int.parse(_amount.text.trim()),
+        phone: _phone.text.trim(),
+        network: _network,
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: const Text('Withdraw platform revenue'),
+      content: Form(
+        key: _formKey,
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Align(
+                alignment: Alignment.centerLeft,
+                child: Text('Available: ${_platformUgx(widget.availableUgx)}'),
+              ),
+              const SizedBox(height: 12),
+              TextFormField(
+                controller: _amount,
+                keyboardType: TextInputType.number,
+                decoration: const InputDecoration(labelText: 'Amount (UGX)'),
+                validator: (value) {
+                  final amount = int.tryParse(value?.trim() ?? '');
+                  if (amount == null || amount < 500 || amount > 7000000) {
+                    return 'Enter UGX 500–7,000,000.';
+                  }
+                  if (amount > widget.availableUgx) {
+                    return 'Amount exceeds available revenue.';
+                  }
+                  return null;
+                },
+              ),
+              TextFormField(
+                controller: _phone,
+                keyboardType: TextInputType.phone,
+                decoration: const InputDecoration(
+                  labelText: 'Mobile money number',
+                ),
+                validator: (value) {
+                  final digits = (value ?? '').replaceAll(RegExp(r'\D'), '');
+                  return digits.length < 9 || digits.length > 12
+                      ? 'Enter a valid mobile money number.'
+                      : null;
+                },
+              ),
+              DropdownButtonFormField<String>(
+                initialValue: _network,
+                decoration: const InputDecoration(labelText: 'Network'),
+                items: const [
+                  DropdownMenuItem(
+                    value: 'MTN Mobile Money',
+                    child: Text('MTN'),
+                  ),
+                  DropdownMenuItem(
+                    value: 'Airtel Money',
+                    child: Text('Airtel'),
+                  ),
+                ],
+                onChanged: (value) {
+                  if (value != null) setState(() => _network = value);
+                },
+              ),
+              const SizedBox(height: 8),
+              const Text(
+                'Payouts are fee-free. Do not retry while a payout is processing.',
+              ),
+            ],
+          ),
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(),
+          child: const Text('Cancel'),
+        ),
+        FilledButton(onPressed: _submit, child: const Text('Withdraw')),
+      ],
+    );
+  }
+}
+
+class _PlatformTransferInput {
+  const _PlatformTransferInput({
+    required this.accountNumber,
+    required this.amountUgx,
+    required this.note,
+  });
+
+  final String accountNumber;
+  final int amountUgx;
+  final String note;
+}
+
+class _PlatformTransferDialog extends StatefulWidget {
+  const _PlatformTransferDialog({required this.availableUgx});
+
+  final int availableUgx;
+
+  @override
+  State<_PlatformTransferDialog> createState() =>
+      _PlatformTransferDialogState();
+}
+
+class _PlatformTransferDialogState extends State<_PlatformTransferDialog> {
+  final _formKey = GlobalKey<FormState>();
+  final _account = TextEditingController();
+  final _amount = TextEditingController();
+  final _note = TextEditingController();
+
+  @override
+  void dispose() {
+    _account.dispose();
+    _amount.dispose();
+    _note.dispose();
+    super.dispose();
+  }
+
+  void _submit() {
+    if (!_formKey.currentState!.validate()) return;
+    Navigator.of(context).pop(
+      _PlatformTransferInput(
+        accountNumber: _account.text.trim(),
+        amountUgx: int.parse(_amount.text.trim()),
+        note: _note.text.trim(),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: const Text('Send to Campy wallet'),
+      content: Form(
+        key: _formKey,
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Align(
+                alignment: Alignment.centerLeft,
+                child: Text('Available: ${_platformUgx(widget.availableUgx)}'),
+              ),
+              const SizedBox(height: 12),
+              TextFormField(
+                controller: _account,
+                keyboardType: TextInputType.number,
+                decoration: const InputDecoration(
+                  labelText: 'Campy account number',
+                ),
+                validator: (value) {
+                  final account = (value ?? '').trim();
+                  return RegExp(r'^\d{6,14}$').hasMatch(account)
+                      ? null
+                      : 'Enter a valid Campy account number.';
+                },
+              ),
+              TextFormField(
+                controller: _amount,
+                keyboardType: TextInputType.number,
+                decoration: const InputDecoration(labelText: 'Amount (UGX)'),
+                validator: (value) {
+                  final amount = int.tryParse(value?.trim() ?? '');
+                  if (amount == null || amount < 1) {
+                    return 'Enter an amount greater than zero.';
+                  }
+                  if (amount > widget.availableUgx) {
+                    return 'Amount exceeds available revenue.';
+                  }
+                  return null;
+                },
+              ),
+              TextFormField(
+                controller: _note,
+                maxLength: 120,
+                decoration: const InputDecoration(labelText: 'Note (optional)'),
+              ),
+              const SizedBox(height: 8),
+              const Text('Campy admin transfers have no 3.5% fee.'),
+            ],
+          ),
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(),
+          child: const Text('Cancel'),
+        ),
+        FilledButton(onPressed: _submit, child: const Text('Send funds')),
+      ],
+    );
   }
 }

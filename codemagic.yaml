@@ -36,20 +36,27 @@ workflows:
       #   GOOGLE_SERVICES_JSON      - the full contents of android/app/
       #                               google-services.json (kept out of the repo
       #                               so the Firebase keys are never exposed)
+      #   UPDATE_BROADCAST_SECRET   - shared with the Supabase push-notify
+      #                               Edge Function for closed-app update alerts
       groups:
         - campy_secrets
     scripts:
+      - name: Validate push release configuration
+        script: |
+          if [ -z "$GOOGLE_SERVICES_JSON" ]; then
+            echo "GOOGLE_SERVICES_JSON is required in the campy_secrets group."
+            exit 1
+          fi
+          if [ -z "$UPDATE_BROADCAST_SECRET" ]; then
+            echo "UPDATE_BROADCAST_SECRET is required in the campy_secrets group."
+            exit 1
+          fi
       - name: Write google-services.json (Firebase push config)
         script: |
           # The Firebase Android config is deliberately not committed. Paste the
           # whole file into the SECURE `GOOGLE_SERVICES_JSON` variable above.
-          # Without it the build still succeeds, but push notifications are off.
-          if [ -z "$GOOGLE_SERVICES_JSON" ]; then
-            echo "GOOGLE_SERVICES_JSON is not set; building without push support."
-          else
-            printf '%s' "$GOOGLE_SERVICES_JSON" > android/app/google-services.json
-            echo "Wrote android/app/google-services.json."
-          fi
+          printf '%s' "$GOOGLE_SERVICES_JSON" > android/app/google-services.json
+          echo "Wrote android/app/google-services.json."
       - name: Get Flutter packages
         script: flutter pub get
       - name: Print signing certificate fingerprint
@@ -106,19 +113,13 @@ workflows:
           # campy_updates, including phones where Campy is closed.
           # Add UPDATE_BROADCAST_SECRET to the campy_secrets group, and set the
           # same value with: supabase secrets set UPDATE_BROADCAST_SECRET=...
-          if [ -z "$UPDATE_BROADCAST_SECRET" ]; then
-            echo "UPDATE_BROADCAST_SECRET is not set."
-            echo "Phones will still see the update the next time Campy opens."
-            exit 0
-          fi
           APP_VERSION=$(grep '^version:' pubspec.yaml | head -1 \
             | sed 's/version:[[:space:]]*//' | sed 's/+.*//')
           curl --fail-with-body -sS -X POST \
             "https://kjgkvhvbabzgdladsqci.supabase.co/functions/v1/push-notify" \
             -H "Content-Type: application/json" \
             -H "x-campy-broadcast: $UPDATE_BROADCAST_SECRET" \
-            -d "{\"topic\":\"campy_updates\",\"title\":\"Campy update ready\",\"body\":\"Version $APP_VERSION is ready. Tap to download it.\"}" \
-            || echo "Update push was not delivered. The in-app check still works."
+            -d "{\"topic\":\"campy_updates\",\"title\":\"Campy update ready\",\"body\":\"Version $APP_VERSION (build $BUILD_NUMBER) is ready. Tap to download the APK.\"}"
     artifacts:
       - build/app/outputs/campy/campy.apk
       - build/app/outputs/campy/version.json

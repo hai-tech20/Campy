@@ -11,7 +11,11 @@ const _teal = Color(0xFF2E8E86);
 /// Small coloured chip describing a ticket type (Individual / Early bird /
 /// Couple). Shared by the ticket card and the upcoming-events lists.
 class TicketTypeBadge extends StatelessWidget {
-  const TicketTypeBadge({super.key, required this.ticketType, this.compact = false});
+  const TicketTypeBadge({
+    super.key,
+    required this.ticketType,
+    this.compact = false,
+  });
 
   final String ticketType;
   final bool compact;
@@ -77,8 +81,18 @@ class EventTicketCard extends StatelessWidget {
 
   String get _dateLabel {
     const months = [
-      'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
-      'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec',
+      'Jan',
+      'Feb',
+      'Mar',
+      'Apr',
+      'May',
+      'Jun',
+      'Jul',
+      'Aug',
+      'Sep',
+      'Oct',
+      'Nov',
+      'Dec',
     ];
     final d = ticket.eventStartsAt;
     final hour = d.hour == 0 ? 12 : (d.hour > 12 ? d.hour - 12 : d.hour);
@@ -287,13 +301,13 @@ class EventTicketCard extends StatelessWidget {
         ...rows,
         const SizedBox(height: 10),
         if (ticket.isRedeemed)
-          _statusPill(
-            'Redeemed',
-            _teal,
-            Icons.verified_rounded,
-          )
+          _statusPill('Redeemed', _teal, Icons.verified_rounded)
         else if (ticket.isExpired)
-          _statusPill('Expired', ticketMutedColor(context), Icons.event_busy_rounded)
+          _statusPill(
+            'Expired',
+            ticketMutedColor(context),
+            Icons.event_busy_rounded,
+          )
         else
           _statusPill('Valid ticket', _teal, Icons.check_circle_rounded),
       ],
@@ -342,13 +356,42 @@ class EventTicketCard extends StatelessWidget {
         const SizedBox(width: 5),
         Text(
           label,
-          style: TextStyle(color: color, fontWeight: FontWeight.w800, fontSize: 11.5),
+          style: TextStyle(
+            color: color,
+            fontWeight: FontWeight.w800,
+            fontSize: 11.5,
+          ),
         ),
       ],
     ),
   );
 
   Widget _qr(BuildContext context) {
+    if (ticket.isRedeemed || ticket.isExpired) {
+      final expired = ticket.isExpired;
+      return SizedBox(
+        width: 120,
+        child: Column(
+          children: [
+            Icon(
+              expired ? Icons.event_busy_rounded : Icons.verified_rounded,
+              color: expired ? ticketMutedColor(context) : _teal,
+              size: 38,
+            ),
+            const SizedBox(height: 8),
+            Text(
+              expired ? 'Expired' : 'Already scanned',
+              textAlign: TextAlign.center,
+              style: TextStyle(
+                color: expired ? ticketMutedColor(context) : _teal,
+                fontSize: 11,
+                fontWeight: FontWeight.w800,
+              ),
+            ),
+          ],
+        ),
+      );
+    }
     return GestureDetector(
       onTap: onTapQr,
       child: Column(

@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 import 'package:package_info_plus/package_info_plus.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 import 'app_release_config.dart' as release_config;
 
@@ -29,7 +30,7 @@ class AppUpdateInfo {
 /// build. Returns `null` when the check fails or the app is running in a
 /// context where native APK updates do not apply (web, desktop).
 Future<AppUpdateInfo?> checkForAppUpdate() async {
-  if (kIsWeb) return null;
+  if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) return null;
 
   try {
     final response = await http
@@ -57,4 +58,19 @@ Future<AppUpdateInfo?> checkForAppUpdate() async {
     // non-fatal: the update prompt simply doesn't show.
     return null;
   }
+}
+
+/// Opens the APK download in the external browser or download manager.
+///
+/// Android requires the user to confirm installing a downloaded APK; apps
+/// cannot silently replace themselves when distributed outside an app store.
+Future<void> openAppUpdateDownload([
+  String downloadUrl = release_config.apkDownloadUrl,
+]) async {
+  final uri = Uri.tryParse(downloadUrl);
+  if (uri == null || uri.scheme != 'https' || uri.host.isEmpty) {
+    throw const FormatException('The update download URL is invalid');
+  }
+  final opened = await launchUrl(uri, mode: LaunchMode.externalApplication);
+  if (!opened) throw StateError('The update download could not be opened');
 }

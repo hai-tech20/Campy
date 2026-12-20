@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
+import '../../services/event_offline_cache.dart';
 import '../../services/events_service.dart';
 
 const _orange = Color(0xFFF36B21);
@@ -12,10 +13,16 @@ const _teal = Color(0xFF2E8E86);
 
 /// The form a host fills in to advertise an event and start selling tickets.
 class EventFormPage extends StatefulWidget {
-  const EventFormPage({super.key, required this.client, this.universityId});
+  const EventFormPage({
+    super.key,
+    required this.client,
+    this.universityId,
+    this.event,
+  });
 
   final SupabaseClient client;
   final String? universityId;
+  final CampyEvent? event;
 
   @override
   State<EventFormPage> createState() => _EventFormPageState();
@@ -41,6 +48,27 @@ class _EventFormPageState extends State<EventFormPage> {
   bool _busy = false;
 
   bool get _isTrip => _eventType == 'road_trip';
+
+  @override
+  void initState() {
+    super.initState();
+    final event = widget.event;
+    if (event == null) return;
+    _titleController.text = event.title;
+    _descriptionController.text = event.description;
+    _locationController.text = event.location ?? '';
+    _pickupController.text = event.pickupLocation ?? '';
+    _priceController.text = event.ticketPriceUgx.toString();
+    _earlyBirdPriceController.text = event.earlyBirdPriceUgx?.toString() ?? '';
+    _couplesPriceController.text = event.couplesPriceUgx?.toString() ?? '';
+    _maxTicketsController.text = event.maxTickets?.toString() ?? '100';
+    _eventType = event.eventType;
+    _startsAt = event.startsAt;
+    _earlyBirdUntil = event.earlyBirdUntil;
+    _hasEarlyBird = event.earlyBirdPriceUgx != null;
+    _hasCouples = event.couplesPriceUgx != null;
+    _unlimitedTickets = event.maxTickets == null;
+  }
 
   @override
   void dispose() {
@@ -84,10 +112,20 @@ class _EventFormPageState extends State<EventFormPage> {
 
   Future<void> _pickDateTime() async {
     final now = DateTime.now();
+    final firstSelectableDate = DateTime(now.year, now.month, now.day);
+    final existingDate = _startsAt;
     final date = await showDatePicker(
       context: context,
-      initialDate: _startsAt ?? now.add(const Duration(days: 7)),
-      firstDate: now,
+      initialDate:
+          existingDate != null &&
+              !DateTime(
+                existingDate.year,
+                existingDate.month,
+                existingDate.day,
+              ).isBefore(firstSelectableDate)
+          ? existingDate
+          : now.add(const Duration(days: 7)),
+      firstDate: firstSelectableDate,
       lastDate: now.add(const Duration(days: 365 * 2)),
     );
     if (date == null || !mounted) return;
@@ -109,11 +147,36 @@ class _EventFormPageState extends State<EventFormPage> {
 
   Future<void> _pickEarlyBirdUntil() async {
     final now = DateTime.now();
+    final firstSelectableDate = DateTime(now.year, now.month, now.day);
+    final eventStartsAt = _startsAt;
+    final lastSelectableDate = eventStartsAt == null
+        ? now.add(const Duration(days: 365 * 2))
+        : DateTime(
+            eventStartsAt.year,
+            eventStartsAt.month,
+            eventStartsAt.day,
+          ).subtract(const Duration(days: 1));
+    if (lastSelectableDate.isBefore(firstSelectableDate)) {
+      _message('Choose a future event date before setting early bird pricing.');
+      return;
+    }
+    final existingDate = _earlyBirdUntil;
+    final proposedDate = existingDate ?? now.add(const Duration(days: 3));
+    final proposedDay = DateTime(
+      proposedDate.year,
+      proposedDate.month,
+      proposedDate.day,
+    );
+    final initialDate = proposedDay.isBefore(firstSelectableDate)
+        ? firstSelectableDate
+        : proposedDay.isAfter(lastSelectableDate)
+        ? lastSelectableDate
+        : proposedDay;
     final date = await showDatePicker(
       context: context,
-      initialDate: _earlyBirdUntil ?? now.add(const Duration(days: 3)),
-      firstDate: now,
-      lastDate: _startsAt ?? now.add(const Duration(days: 365 * 2)),
+      initialDate: initialDate,
+      firstDate: firstSelectableDate,
+      lastDate: lastSelectableDate,
     );
     if (date == null || !mounted) return;
     setState(() {
@@ -125,7 +188,9 @@ class _EventFormPageState extends State<EventFormPage> {
   Future<void> _submit() async {
     if (_busy) return;
     final title = _titleController.text.trim();
-    final price = int.tryParse(_priceController.text.replaceAll(',', '').trim());
+    final price = int.tryParse(
+      _priceController.text.replaceAll(',', '').trim(),
+    );
     final earlyBirdPrice = int.tryParse(
       _earlyBirdPriceController.text.replaceAll(',', '').trim(),
     );
@@ -157,44 +222,145 @@ class _EventFormPageState extends State<EventFormPage> {
     setState(() => _busy = true);
     try {
       final service = EventsService(client: widget.client);
-      final eventId = await service.createEvent(
-        title: title,
-        description: _descriptionController.text.trim(),
-        eventType: _eventType,
-        location: _locationController.text.trim(),
-        pickupLocation: _isTrip ? _pickupController.text.trim() : null,
-        startsAt: _startsAt!,
-        ticketPriceUgx: price,
-        earlyBirdPriceUgx: _hasEarlyBird ? earlyBirdPrice : null,
-        earlyBirdUntil: _hasEarlyBird ? _earlyBirdUntil : null,
-        couplesPriceUgx: _hasCouples ? couplesPrice : null,
-        maxTickets: _unlimitedTickets ? null : maxTickets,
-        universityId: widget.universityId,
-      );
       final userId = widget.client.auth.currentUser?.id;
-      if (_posterBytes != null && userId != null) {
-        await service.uploadPoster(
-          userId: userId,
-          eventId: eventId,
-          bytes: _posterBytes!,
+      final eventId = widget.event?.id;
+      if (eventId == null) {
+        final createdId = await service.createEvent(
+          title: title,
+          description: _descriptionController.text.trim(),
+          eventType: _eventType,
+          location: _locationController.text.trim(),
+          pickupLocation: _isTrip ? _pickupController.text.trim() : null,
+          startsAt: _startsAt!,
+          ticketPriceUgx: price,
+          earlyBirdPriceUgx: _hasEarlyBird ? earlyBirdPrice : null,
+          earlyBirdUntil: _hasEarlyBird ? _earlyBirdUntil : null,
+          couplesPriceUgx: _hasCouples ? couplesPrice : null,
+          maxTickets: _unlimitedTickets ? null : maxTickets,
+          universityId: widget.universityId,
         );
+        var posterPath = widget.event?.posterPath;
+        if (_posterBytes != null && userId != null) {
+          posterPath = await service.uploadPoster(
+            userId: userId,
+            eventId: createdId,
+            bytes: _posterBytes!,
+          );
+        }
+        if (userId != null) {
+          await _cacheEvent(
+            userId: userId,
+            eventId: createdId,
+            posterPath: posterPath,
+            ticketPrice: price,
+            earlyBirdPrice: _hasEarlyBird ? earlyBirdPrice : null,
+            couplesPrice: _hasCouples ? couplesPrice : null,
+            maxTickets: _unlimitedTickets ? null : maxTickets,
+          );
+        }
+      } else {
+        await service.updateEvent(
+          eventId: eventId,
+          title: title,
+          description: _descriptionController.text.trim(),
+          eventType: _eventType,
+          location: _locationController.text.trim(),
+          pickupLocation: _isTrip ? _pickupController.text.trim() : null,
+          startsAt: _startsAt!,
+          ticketPriceUgx: price,
+          earlyBirdPriceUgx: _hasEarlyBird ? earlyBirdPrice : null,
+          earlyBirdUntil: _hasEarlyBird ? _earlyBirdUntil : null,
+          couplesPriceUgx: _hasCouples ? couplesPrice : null,
+          maxTickets: _unlimitedTickets ? null : maxTickets,
+        );
+        var posterPath = widget.event!.posterPath;
+        if (_posterBytes != null && userId != null) {
+          posterPath = await service.uploadPoster(
+            userId: userId,
+            eventId: eventId,
+            bytes: _posterBytes!,
+          );
+        }
+        if (userId != null) {
+          await _cacheEvent(
+            userId: userId,
+            eventId: eventId,
+            posterPath: posterPath,
+            ticketPrice: price,
+            earlyBirdPrice: _hasEarlyBird ? earlyBirdPrice : null,
+            couplesPrice: _hasCouples ? couplesPrice : null,
+            maxTickets: _unlimitedTickets ? null : maxTickets,
+          );
+        }
       }
       if (!mounted) return;
       Navigator.of(context).pop(true);
     } on PostgrestException catch (error) {
       if (mounted) _message(error.message, error: true);
     } catch (_) {
-      if (mounted) _message('Could not post the event. Please try again.', error: true);
+      if (mounted) {
+        _message(
+          widget.event == null
+              ? 'Could not post the event. Please try again.'
+              : 'Could not save event changes. Please try again.',
+          error: true,
+        );
+      }
     } finally {
       if (mounted) setState(() => _busy = false);
     }
+  }
+
+  Future<void> _cacheEvent({
+    required String userId,
+    required String eventId,
+    required String? posterPath,
+    required int ticketPrice,
+    required int? earlyBirdPrice,
+    required int? couplesPrice,
+    required int? maxTickets,
+  }) async {
+    final startsAt = _startsAt!;
+    final cached = widget.event?.toCacheJson() ?? <String, dynamic>{};
+    cached.addAll({
+      'id': eventId,
+      'host_id': userId,
+      'title': _titleController.text.trim(),
+      'description': _descriptionController.text.trim(),
+      'event_type': _eventType,
+      'location': _locationController.text.trim().isEmpty
+          ? null
+          : _locationController.text.trim(),
+      'pickup_location': _isTrip && _pickupController.text.trim().isNotEmpty
+          ? _pickupController.text.trim()
+          : null,
+      'starts_at': startsAt.toIso8601String(),
+      'sales_close_at': DateTime(
+        startsAt.year,
+        startsAt.month,
+        startsAt.day + 1,
+      ).toIso8601String(),
+      'poster_path': posterPath,
+      'ticket_price_ugx': ticketPrice,
+      'early_bird_price_ugx': earlyBirdPrice,
+      'early_bird_until': _hasEarlyBird
+          ? _earlyBirdUntil?.toIso8601String()
+          : null,
+      'couples_price_ugx': couplesPrice,
+      'max_tickets': maxTickets,
+      'seats_sold': widget.event?.seatsSold ?? 0,
+      'status': 'active',
+    });
+    await EventOfflineCache.upsertHostedEvent(userId, cached);
   }
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     return Scaffold(
-      appBar: AppBar(title: const Text('Post an event')),
+      appBar: AppBar(
+        title: Text(widget.event == null ? 'Post an event' : 'Edit event'),
+      ),
       body: ListView(
         padding: const EdgeInsets.fromLTRB(18, 16, 18, 32),
         children: [
@@ -229,7 +395,10 @@ class _EventFormPageState extends State<EventFormPage> {
             ),
             items: [
               for (final type in kEventTypes)
-                DropdownMenuItem(value: type['value'], child: Text(type['label']!)),
+                DropdownMenuItem(
+                  value: type['value'],
+                  child: Text(type['label']!),
+                ),
             ],
             onChanged: (value) => setState(() => _eventType = value ?? 'other'),
           ),
@@ -343,9 +512,12 @@ class _EventFormPageState extends State<EventFormPage> {
                 ? const SizedBox(
                     width: 20,
                     height: 20,
-                    child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
+                    child: CircularProgressIndicator(
+                      strokeWidth: 2,
+                      color: Colors.white,
+                    ),
                   )
-                : const Text('Publish event'),
+                : Text(widget.event == null ? 'Publish event' : 'Save changes'),
           ),
         ],
       ),
@@ -367,10 +539,16 @@ class _EventFormPageState extends State<EventFormPage> {
             ? Column(
                 mainAxisAlignment: MainAxisAlignment.center,
                 children: [
-                  const Icon(Icons.add_photo_alternate_outlined, size: 40, color: _orange),
+                  const Icon(
+                    Icons.add_photo_alternate_outlined,
+                    size: 40,
+                    color: _orange,
+                  ),
                   const SizedBox(height: 8),
                   Text(
-                    'Add an event poster',
+                    widget.event?.posterPath == null
+                        ? 'Add an event poster'
+                        : 'Change event poster',
                     style: TextStyle(
                       color: _navy,
                       fontWeight: FontWeight.w800,
@@ -400,7 +578,11 @@ class _EventFormPageState extends State<EventFormPage> {
                       child: IconButton(
                         tooltip: 'Change poster',
                         onPressed: _pickPoster,
-                        icon: const Icon(Icons.edit, color: Colors.white, size: 18),
+                        icon: const Icon(
+                          Icons.edit,
+                          color: Colors.white,
+                          size: 18,
+                        ),
                       ),
                     ),
                   ),
@@ -491,8 +673,18 @@ class _EventFormPageState extends State<EventFormPage> {
 
 String _formatDate(DateTime d) {
   const months = [
-    'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
-    'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec',
+    'Jan',
+    'Feb',
+    'Mar',
+    'Apr',
+    'May',
+    'Jun',
+    'Jul',
+    'Aug',
+    'Sep',
+    'Oct',
+    'Nov',
+    'Dec',
   ];
   return '${months[d.month - 1]} ${d.day}, ${d.year}';
 }

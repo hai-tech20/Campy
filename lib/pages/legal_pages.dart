@@ -42,11 +42,17 @@ const List<_LegalSection> _termsSections = [
         'other members.',
   ]),
   _LegalSection('5. Transactions between members', [
-    'Campy connects buyers and sellers; it is not a party to any deal and does not buy, '
-        'sell or hold items or money. Payments are arranged directly between members and are '
-        'not processed inside the app at this time. All prices are shown in Ugandan '
-        'shillings (UGX). Inspect items and complete exchanges safely and at your own '
-        'discretion.',
+    'Campy connects buyers and sellers but is not a party to the underlying sale and does '
+        'not guarantee an item’s quality, safety or delivery. Campy wallet deposits and '
+        'mobile-money payments are processed through Ssentezo. All prices are shown in '
+        'Ugandan shillings (UGX).',
+    'Campy charges a 3.5% service fee, added on top of the requested amount, when a member '
+        'sends wallet funds to another member or withdraws wallet funds to mobile money. '
+        'The app shows the fee and total amount to be deducted before confirmation; the fee '
+        'is rounded to the nearest whole UGX. The fee '
+        'does not apply to wallet deposits, purchases, product advertising charges, or '
+        'fee-free transfers and payouts made by Campy administrators. Provider fees, if any, '
+        'are separate. Check the recipient, amount and mobile-money details before confirming.',
   ]),
   _LegalSection('6. Meetup locations and safety', [
     'Meetup locations are community-built and may be inaccurate or change. Meet in safe, '
@@ -90,7 +96,9 @@ const List<_LegalSection> _termsSections = [
         'to the exclusive jurisdiction of the courts located in Kampala, Uganda, unless '
         'mandatory law requires otherwise.',
   ]),
-  _LegalSection('14. Contact', ['Questions about these Terms: $_contactEmail.']),
+  _LegalSection('14. Contact', [
+    'Questions about these Terms: $_contactEmail.',
+  ]),
 ];
 
 const List<_LegalSection> _privacySections = [

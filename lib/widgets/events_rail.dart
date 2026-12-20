@@ -16,10 +16,12 @@ class HomeEventsRail extends StatefulWidget {
     super.key,
     required this.client,
     this.universityId,
+    this.onSignInRequired,
   });
 
   final SupabaseClient client;
   final String? universityId;
+  final Future<void> Function()? onSignInRequired;
 
   @override
   State<HomeEventsRail> createState() => _HomeEventsRailState();
@@ -66,6 +68,7 @@ class _HomeEventsRailState extends State<HomeEventsRail> {
                 itemBuilder: (context, index) => _EventPosterCard(
                   client: widget.client,
                   event: events[index],
+                onSignInRequired: widget.onSignInRequired,
                 ),
               ),
             ),
@@ -77,10 +80,15 @@ class _HomeEventsRailState extends State<HomeEventsRail> {
 }
 
 class _EventPosterCard extends StatelessWidget {
-  const _EventPosterCard({required this.client, required this.event});
+  const _EventPosterCard({
+    required this.client,
+    required this.event,
+    this.onSignInRequired,
+  });
 
   final SupabaseClient client;
   final CampyEvent event;
+  final Future<void> Function()? onSignInRequired;
 
   @override
   Widget build(BuildContext context) {
@@ -88,7 +96,11 @@ class _EventPosterCard extends StatelessWidget {
     return GestureDetector(
       onTap: () => Navigator.of(context).push<void>(
         MaterialPageRoute<void>(
-          builder: (_) => EventDetailPage(client: client, event: event),
+          builder: (_) => EventDetailPage(
+            client: client,
+            event: event,
+            onSignInRequired: onSignInRequired,
+          ),
         ),
       ),
       child: Container(

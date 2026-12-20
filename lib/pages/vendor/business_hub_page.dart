@@ -8,6 +8,7 @@ import '../../services/storage_service.dart';
 import '../../services/vendor_service.dart';
 import '../../widgets/cached_image.dart';
 import '../../widgets/loading_button.dart';
+import '../../widgets/payment_ui.dart';
 import '../admin/admin_hub_page.dart';
 import 'admin_ads_page.dart';
 import 'promotion_wizard_page.dart';
@@ -68,6 +69,11 @@ class _BusinessHubState extends State<BusinessHub> {
   VendorShop? _shop;
   List<VendorProduct> _products = const [];
   List<VendorCampaignStat> _stats = const [];
+  List<VendorCampaignActivityPoint> _campaignActivity = const [];
+  Timer? _analyticsRefreshTimer;
+  DateTime? _analyticsUpdatedAt;
+  String? _analyticsError;
+  bool _refreshingAnalytics = false;
   bool _isAdmin = false;
   bool _loading = true;
   bool _busy = false;
@@ -79,6 +85,9 @@ class _BusinessHubState extends State<BusinessHub> {
   void initState() {
     super.initState();
     unawaited(_reload());
+    _analyticsRefreshTimer = Timer.periodic(const Duration(seconds: 15), (_) {
+      if (_section == 'Analytics') unawaited(_refreshAnalytics());
+    });
   }
 
   @override
@@ -88,6 +97,7 @@ class _BusinessHubState extends State<BusinessHub> {
     _phoneController.dispose();
     _whatsappController.dispose();
     _hoursController.dispose();
+    _analyticsRefreshTimer?.cancel();
     super.dispose();
   }
 
@@ -96,12 +106,22 @@ class _BusinessHubState extends State<BusinessHub> {
       final shop = await _vendor.myShop();
       final products = await _vendor.myProducts();
       final stats = await _vendor.campaignStats();
+      List<VendorCampaignActivityPoint> activity = const [];
+      String? activityError;
+      try {
+        activity = await _vendor.campaignActivity();
+      } catch (error) {
+        activityError = '$error';
+      }
       final isAdmin = await _vendor.isAdmin();
       if (!mounted) return;
       setState(() {
         _shop = shop;
         _products = products;
         _stats = stats;
+        _campaignActivity = activity;
+        _analyticsError = activityError;
+        _analyticsUpdatedAt = DateTime.now();
         _isAdmin = isAdmin;
         _loading = false;
       });
@@ -109,6 +129,26 @@ class _BusinessHubState extends State<BusinessHub> {
       if (!mounted) return;
       setState(() => _loading = false);
       _showMessage('Could not load your business: $error');
+    }
+  }
+
+  Future<void> _refreshAnalytics() async {
+    if (_refreshingAnalytics) return;
+    _refreshingAnalytics = true;
+    try {
+      final stats = await _vendor.campaignStats();
+      final activity = await _vendor.campaignActivity();
+      if (!mounted) return;
+      setState(() {
+        _stats = stats;
+        _campaignActivity = activity;
+        _analyticsError = null;
+        _analyticsUpdatedAt = DateTime.now();
+      });
+    } catch (error) {
+      if (mounted) setState(() => _analyticsError = '$error');
+    } finally {
+      _refreshingAnalytics = false;
     }
   }
 
@@ -328,6 +368,84 @@ class _BusinessHubState extends State<BusinessHub> {
     }
   }
 
+  Future<void> _setProductPromotion(VendorProduct product) async {
+    final controller = TextEditingController(
+      text: product.discountPercent?.toString() ?? '',
+    );
+    final formKey = GlobalKey<FormState>();
+    final selectedPercent = await showDialog<int>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: Text(
+          product.discountPercent == null
+              ? 'Set a sale discount'
+              : 'Update sale discount',
+        ),
+        content: Form(
+          key: formKey,
+          child: TextFormField(
+            controller: controller,
+            autofocus: true,
+            keyboardType: TextInputType.number,
+            decoration: const InputDecoration(
+              labelText: 'Discount percentage',
+              suffixText: '%',
+              helperText: 'Enter a value from 1 to 100',
+            ),
+            validator: (value) {
+              final percent = int.tryParse(value?.trim() ?? '');
+              if (percent == null || percent < 1 || percent > 100) {
+                return 'Enter a whole percentage from 1 to 100.';
+              }
+              return null;
+            },
+          ),
+        ),
+        actions: [
+          if (product.discountPercent != null)
+            TextButton(
+              onPressed: () => Navigator.of(dialogContext).pop(0),
+              child: const Text('Remove discount'),
+            ),
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () {
+              if (formKey.currentState?.validate() != true) return;
+              Navigator.of(
+                dialogContext,
+              ).pop(int.parse(controller.text.trim()));
+            },
+            child: const Text('Save'),
+          ),
+        ],
+      ),
+    );
+    controller.dispose();
+    if (selectedPercent == null || !mounted) return;
+
+    setState(() => _busyProductId = product.id);
+    try {
+      await _vendor.setListingPromotion(
+        listingId: product.id,
+        discountPercent: selectedPercent == 0 ? null : selectedPercent,
+      );
+      if (!mounted) return;
+      _showMessage(
+        selectedPercent == 0
+            ? 'Discount removed from ${product.title}.'
+            : '${product.title} is now $selectedPercent% off.',
+      );
+      await _reload();
+    } catch (error) {
+      if (mounted) _showMessage('Could not update the discount: $error');
+    } finally {
+      if (mounted) setState(() => _busyProductId = null);
+    }
+  }
+
   Future<void> _requestVerification() async {
     try {
       await _vendor.submitVerification();
@@ -342,16 +460,178 @@ class _BusinessHubState extends State<BusinessHub> {
 
   // --- Product actions ----------------------------------------------------
 
-  Future<void> _boostProduct(VendorProduct product) async {
+  Future<void> _advertiseProduct(VendorProduct product) async {
+    if (!product.isAdvertisable) {
+      _showMessage('This product is out of stock and cannot be advertised.');
+      return;
+    }
+
+    const tiers = productSpotlightAdTiersUgx;
+    var includeSpotlight = true;
+    var includePopup = false;
+    int? selectedTier;
+    final selection = await showModalBottomSheet<({bool spotlight, bool popup, int? tier})>(
+      context: context,
+      isScrollControlled: true,
+      builder: (sheetContext) => StatefulBuilder(
+        builder: (sheetContext, setSheetState) => SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(20, 18, 20, 20),
+            child: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Text(
+                    'Advertise ${product.title}',
+                    style: Theme.of(sheetContext).textTheme.titleLarge
+                        ?.copyWith(fontWeight: FontWeight.w900),
+                  ),
+                  const SizedBox(height: 4),
+                  Text(
+                    'Choose a home top ad, a popup, or both. Ads run for 72 hours.',
+                    style: _subtle,
+                  ),
+                  const SizedBox(height: 14),
+                  CheckboxListTile(
+                    contentPadding: EdgeInsets.zero,
+                    value: includeSpotlight,
+                    title: const Text('Home top ad'),
+                    subtitle: const Text('Rotating tile on the home page'),
+                    onChanged: (value) => setSheetState(() {
+                      includeSpotlight = value ?? false;
+                      if (!includeSpotlight) selectedTier = null;
+                    }),
+                  ),
+                  if (includeSpotlight) ...[
+                    for (final price in tiers)
+                      Padding(
+                        padding: const EdgeInsets.only(bottom: 8),
+                        child: OutlinedButton(
+                          onPressed: () =>
+                              setSheetState(() => selectedTier = price),
+                          style: OutlinedButton.styleFrom(
+                            backgroundColor: selectedTier == price
+                                ? _orange.withValues(alpha: 0.10)
+                                : null,
+                            side: BorderSide(
+                              color: selectedTier == price
+                                  ? _orange
+                                  : Colors.grey.shade300,
+                            ),
+                            padding: const EdgeInsets.symmetric(
+                              vertical: 12,
+                              horizontal: 14,
+                            ),
+                          ),
+                          child: Row(
+                            children: [
+                              Expanded(
+                                child: Text(
+                                  price == 2000
+                                      ? 'Top priority'
+                                      : price == 1500
+                                      ? 'High priority'
+                                      : 'Standard priority',
+                                  textAlign: TextAlign.left,
+                                  style: const TextStyle(
+                                    fontWeight: FontWeight.w800,
+                                  ),
+                                ),
+                              ),
+                              Text(
+                                'UGX ${_formatInt(price)}',
+                                style: const TextStyle(
+                                  color: _orange,
+                                  fontWeight: FontWeight.w900,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                  ],
+                  CheckboxListTile(
+                    contentPadding: EdgeInsets.zero,
+                    value: includePopup,
+                    title: const Text('Popup ad'),
+                    subtitle: Text(
+                      'Shown on app open · UGX ${_formatInt(popupProductAdPriceUgx)} · Up to 4 active ads',
+                    ),
+                    onChanged: (value) =>
+                        setSheetState(() => includePopup = value ?? false),
+                  ),
+                  if (includeSpotlight && includePopup) ...[
+                    const SizedBox(height: 4),
+                    Text(
+                      'Bundle discount: 5%',
+                      style: TextStyle(
+                        color: Colors.green.shade700,
+                        fontWeight: FontWeight.w800,
+                      ),
+                    ),
+                  ],
+                  if ((!includeSpotlight || selectedTier != null) &&
+                      (includeSpotlight || includePopup))
+                    Padding(
+                      padding: const EdgeInsets.only(top: 8, bottom: 12),
+                      child: Text(
+                        'Total: UGX ${_formatInt(calculateProductAdvertisingTotalUgx(spotlightTierUgx: includeSpotlight ? selectedTier : null, includeSpotlight: includeSpotlight, includePopup: includePopup))}',
+                        style: Theme.of(sheetContext).textTheme.titleMedium
+                            ?.copyWith(fontWeight: FontWeight.w900),
+                      ),
+                    ),
+                  FilledButton(
+                    onPressed:
+                        (!includeSpotlight && !includePopup) ||
+                            (includeSpotlight && selectedTier == null)
+                        ? null
+                        : () => Navigator.of(sheetContext).pop((
+                            spotlight: includeSpotlight,
+                            popup: includePopup,
+                            tier: includeSpotlight ? selectedTier : null,
+                          )),
+                    child: const Text('Continue'),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    if (selection == null || !mounted) return;
+    final totalUgx = calculateProductAdvertisingTotalUgx(
+      spotlightTierUgx: selection.tier,
+      includeSpotlight: selection.spotlight,
+      includePopup: selection.popup,
+    );
+
+    final ready = await ensureWalletPin(context, client: widget.client);
+    if (!ready || !mounted) return;
+    final pin = await promptWalletPin(
+      context,
+      client: widget.client,
+      purpose: 'Advertise ${product.title}',
+      amountUgx: totalUgx,
+    );
+    if (pin == null || !mounted) return;
+
     setState(() => _busyProductId = product.id);
     try {
-      await _vendor.boostListing(product.id, days: 3);
+      await _vendor.advertiseListing(
+        listingId: product.id,
+        tierUgx: selection.tier,
+        includeSpotlight: selection.spotlight,
+        includePopup: selection.popup,
+        pin: pin,
+      );
       if (!mounted) return;
-      _showMessage('${product.title} boosted for 3 days.');
+      _showMessage('${product.title} advertising is live for 72 hours.');
       await _reload();
     } catch (error) {
       if (!mounted) return;
-      _showMessage('Could not boost the listing: $error');
+      _showMessage('Could not advertise the listing: $error');
     } finally {
       if (mounted) setState(() => _busyProductId = null);
     }
@@ -449,7 +729,10 @@ class _BusinessHubState extends State<BusinessHub> {
         ChoiceChip(
           label: Text(section),
           selected: _section == section,
-          onSelected: (_) => setState(() => _section = section),
+          onSelected: (_) {
+            setState(() => _section = section);
+            if (section == 'Analytics') unawaited(_refreshAnalytics());
+          },
         ),
     ],
   );
@@ -665,7 +948,9 @@ class _BusinessHubState extends State<BusinessHub> {
       children: [
         Icon(icon, size: 18, color: _teal),
         const SizedBox(width: 8),
-        Expanded(child: Text(text, style: Theme.of(context).textTheme.bodyMedium)),
+        Expanded(
+          child: Text(text, style: Theme.of(context).textTheme.bodyMedium),
+        ),
       ],
     ),
   );
@@ -729,6 +1014,8 @@ class _BusinessHubState extends State<BusinessHub> {
                       ),
                     ),
                     if (product.isBoosted) _promotedBadge(),
+                    if (product.discountPercent != null)
+                      _saleBadge(product.discountPercent!),
                   ],
                 ),
                 const SizedBox(height: 4),
@@ -745,14 +1032,29 @@ class _BusinessHubState extends State<BusinessHub> {
               TextButton(
                 onPressed: _busyProductId == product.id
                     ? null
-                    : () => _boostProduct(product),
+                    : () => _setProductPromotion(product),
+                child: Text(
+                  product.discountPercent == null
+                      ? 'Set discount'
+                      : 'Edit ${product.discountPercent}% off',
+                ),
+              ),
+              TextButton(
+                onPressed:
+                    _busyProductId == product.id || !product.isAdvertisable
+                    ? null
+                    : () => _advertiseProduct(product),
                 child: _busyProductId == product.id
                     ? const SizedBox(
                         width: 18,
                         height: 18,
                         child: CircularProgressIndicator(strokeWidth: 2),
                       )
-                    : const Text('Boost 3 days'),
+                    : Text(
+                        product.isAdvertisable
+                            ? 'Advertise · 72 hours'
+                            : 'Out of stock',
+                      ),
               ),
               TextButton(
                 onPressed: _busyProductId == product.id
@@ -783,6 +1085,25 @@ class _BusinessHubState extends State<BusinessHub> {
         color: _orange,
         fontWeight: FontWeight.w800,
         fontSize: 11,
+      ),
+    ),
+  );
+
+  Widget _saleBadge(int percent) => Container(
+    margin: const EdgeInsets.only(left: 6),
+    padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+    decoration: BoxDecoration(
+      gradient: const LinearGradient(
+        colors: [Color(0xFFFF7043), Color(0xFFE53935)],
+      ),
+      borderRadius: BorderRadius.circular(20),
+    ),
+    child: Text(
+      '$percent% OFF',
+      style: const TextStyle(
+        color: Colors.white,
+        fontSize: 10,
+        fontWeight: FontWeight.w900,
       ),
     ),
   );
@@ -923,42 +1244,219 @@ class _BusinessHubState extends State<BusinessHub> {
   // --- Analytics ----------------------------------------------------------
 
   Widget _analyticsSection() {
-    if (_stats.isEmpty) {
-      return _emptyState(
-        Icons.insights_outlined,
-        'No analytics yet',
-        'Create a promotion to see how it performs.',
-      );
-    }
     final impressions = _stats.fold<int>(0, (sum, s) => sum + s.impressions);
     final clicks = _stats.fold<int>(0, (sum, s) => sum + s.clicks);
     final ctr = impressions == 0 ? 0.0 : clicks / impressions;
     final active = _stats.where((s) => s.status == 'active').length;
-    return Wrap(
-      spacing: 12,
-      runSpacing: 12,
+    final updatedAt = _analyticsUpdatedAt;
+    final updatedLabel = updatedAt == null
+        ? 'Waiting for first update'
+        : 'Updated ${TimeOfDay.fromDateTime(updatedAt).format(context)}';
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        _statCard(_formatInt(impressions), 'Impressions'),
-        _statCard(_formatInt(clicks), 'Clicks'),
-        _statCard('${(ctr * 100).toStringAsFixed(1)}%', 'Overall CTR'),
-        _statCard('$active', 'Active campaigns'),
+        Container(
+          padding: const EdgeInsets.all(20),
+          decoration: BoxDecoration(
+            gradient: const LinearGradient(
+              begin: Alignment.topLeft,
+              end: Alignment.bottomRight,
+              colors: [_navy, _teal],
+            ),
+            borderRadius: BorderRadius.circular(18),
+          ),
+          child: Row(
+            children: [
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Text(
+                      'Promotion performance',
+                      style: TextStyle(
+                        color: Colors.white,
+                        fontSize: 20,
+                        fontWeight: FontWeight.w900,
+                      ),
+                    ),
+                    const SizedBox(height: 4),
+                    Text(
+                      'Campaign engagement over the last 24 hours',
+                      style: TextStyle(
+                        color: Colors.white.withValues(alpha: 0.78),
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+                    Text(
+                      updatedLabel,
+                      style: TextStyle(
+                        color: Colors.white.withValues(alpha: 0.72),
+                        fontSize: 12,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              Container(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 10,
+                  vertical: 6,
+                ),
+                decoration: BoxDecoration(
+                  color: Colors.white.withValues(alpha: 0.15),
+                  borderRadius: BorderRadius.circular(20),
+                ),
+                child: const Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(Icons.circle, size: 8, color: Color(0xFF8BF0BD)),
+                    SizedBox(width: 6),
+                    Text(
+                      'LIVE',
+                      style: TextStyle(
+                        color: Colors.white,
+                        fontWeight: FontWeight.w900,
+                        fontSize: 11,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 14),
+        if (_analyticsError != null) ...[
+          _warningCard('Live analytics unavailable', _analyticsError!),
+          const SizedBox(height: 12),
+        ],
+        Wrap(
+          spacing: 12,
+          runSpacing: 12,
+          children: [
+            _statCard(_formatInt(impressions), 'Impressions', Icons.visibility),
+            _statCard(_formatInt(clicks), 'Clicks', Icons.ads_click),
+            _statCard(
+              '${(ctr * 100).toStringAsFixed(1)}%',
+              'Click-through rate',
+              Icons.trending_up,
+            ),
+            _statCard('$active', 'Active campaigns', Icons.campaign_outlined),
+          ],
+        ),
+        const SizedBox(height: 14),
+        Card(
+          clipBehavior: Clip.antiAlias,
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(16, 16, 16, 14),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        'Engagement timeline',
+                        style: Theme.of(context).textTheme.titleMedium
+                            ?.copyWith(fontWeight: FontWeight.w900),
+                      ),
+                    ),
+                    const Text(
+                      '24 HOURS',
+                      style: TextStyle(
+                        color: _teal,
+                        fontWeight: FontWeight.w900,
+                        fontSize: 10,
+                        letterSpacing: 0.7,
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  'Impressions and clicks, refreshed every 15 seconds',
+                  style: _subtle,
+                ),
+                const SizedBox(height: 12),
+                Row(
+                  children: [
+                    _chartLegend('Impressions', _orange),
+                    const SizedBox(width: 18),
+                    _chartLegend('Clicks', _teal),
+                  ],
+                ),
+                const SizedBox(height: 8),
+                SizedBox(
+                  height: 174,
+                  width: double.infinity,
+                  child: CustomPaint(
+                    painter: _CampaignActivityPainter(
+                      points: _campaignActivity,
+                      gridColor: Theme.of(context).colorScheme.outlineVariant,
+                      labelColor: Theme.of(
+                        context,
+                      ).colorScheme.onSurfaceVariant,
+                    ),
+                  ),
+                ),
+                const Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    Text('24h ago', style: TextStyle(fontSize: 11)),
+                    Text('12h ago', style: TextStyle(fontSize: 11)),
+                    Text('Now', style: TextStyle(fontSize: 11)),
+                  ],
+                ),
+                if (_stats.isEmpty) ...[
+                  const SizedBox(height: 10),
+                  Text(
+                    'Your promotion views and clicks will appear here as soon as people engage.',
+                    style: _subtle,
+                  ),
+                ],
+              ],
+            ),
+          ),
+        ),
       ],
     );
   }
 
-  Widget _statCard(String value, String label) {
+  Widget _chartLegend(String label, Color color) => Row(
+    mainAxisSize: MainAxisSize.min,
+    children: [
+      Container(
+        width: 9,
+        height: 9,
+        decoration: BoxDecoration(color: color, shape: BoxShape.circle),
+      ),
+      const SizedBox(width: 6),
+      Text(label, style: const TextStyle(fontSize: 12)),
+    ],
+  );
+
+  Widget _statCard(String value, String label, IconData icon) {
     final theme = Theme.of(context);
     return Container(
-      width: 190,
-      padding: const EdgeInsets.all(16),
+      width: 175,
+      padding: const EdgeInsets.all(14),
       decoration: BoxDecoration(
         color: theme.colorScheme.surface,
-        borderRadius: BorderRadius.circular(12),
+        borderRadius: BorderRadius.circular(16),
         border: Border.all(color: theme.colorScheme.outlineVariant),
+        boxShadow: [
+          BoxShadow(
+            color: _navy.withValues(alpha: 0.05),
+            blurRadius: 12,
+            offset: const Offset(0, 4),
+          ),
+        ],
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
+          Icon(icon, size: 18, color: _teal),
+          const SizedBox(height: 9),
           Text(
             value,
             style: theme.textTheme.headlineSmall?.copyWith(
@@ -1149,11 +1647,7 @@ class _BusinessHubState extends State<BusinessHub> {
     ),
     child: Text(
       label,
-      style: TextStyle(
-        color: color,
-        fontWeight: FontWeight.w700,
-        fontSize: 12,
-      ),
+      style: TextStyle(color: color, fontWeight: FontWeight.w700, fontSize: 12),
     ),
   );
 
@@ -1203,4 +1697,123 @@ class _BusinessHubState extends State<BusinessHub> {
     height: 20,
     child: CircularProgressIndicator(strokeWidth: 2),
   );
+}
+
+class _CampaignActivityPainter extends CustomPainter {
+  const _CampaignActivityPainter({
+    required this.points,
+    required this.gridColor,
+    required this.labelColor,
+  });
+
+  final List<VendorCampaignActivityPoint> points;
+  final Color gridColor;
+  final Color labelColor;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    const left = 34.0;
+    const right = 8.0;
+    const top = 10.0;
+    const bottom = 10.0;
+    final plot = Rect.fromLTRB(
+      left,
+      top,
+      size.width - right,
+      size.height - bottom,
+    );
+    if (plot.width <= 0 || plot.height <= 0) return;
+
+    var maxValue = 1;
+    for (final point in points) {
+      if (point.impressions > maxValue) maxValue = point.impressions;
+      if (point.clicks > maxValue) maxValue = point.clicks;
+    }
+
+    final gridPaint = Paint()
+      ..color = gridColor.withValues(alpha: 0.6)
+      ..strokeWidth = 1;
+    for (var line = 0; line <= 4; line++) {
+      final y = plot.top + plot.height * line / 4;
+      canvas.drawLine(Offset(plot.left, y), Offset(plot.right, y), gridPaint);
+      if (line.isEven) {
+        final value = (maxValue * (4 - line) / 4).round();
+        final painter = TextPainter(
+          text: TextSpan(
+            text: '$value',
+            style: TextStyle(color: labelColor, fontSize: 9),
+          ),
+          textDirection: TextDirection.ltr,
+        )..layout();
+        painter.paint(canvas, Offset(0, y - painter.height / 2));
+      }
+    }
+    if (points.isEmpty) return;
+
+    final impressionPath = _seriesPath(
+      plot,
+      points.map((point) => point.impressions).toList(growable: false),
+      maxValue,
+    );
+    final clickPath = _seriesPath(
+      plot,
+      points.map((point) => point.clicks).toList(growable: false),
+      maxValue,
+    );
+    if (points.length > 1) {
+      final area = Path.from(impressionPath)
+        ..lineTo(plot.right, plot.bottom)
+        ..lineTo(plot.left, plot.bottom)
+        ..close();
+      canvas.drawPath(
+        area,
+        Paint()
+          ..shader = const LinearGradient(
+            begin: Alignment.topCenter,
+            end: Alignment.bottomCenter,
+            colors: [Color(0x33F36B21), Color(0x00F36B21)],
+          ).createShader(plot),
+      );
+    }
+    canvas.drawPath(
+      impressionPath,
+      Paint()
+        ..color = _orange
+        ..strokeWidth = 2.8
+        ..style = PaintingStyle.stroke
+        ..strokeCap = StrokeCap.round
+        ..strokeJoin = StrokeJoin.round,
+    );
+    canvas.drawPath(
+      clickPath,
+      Paint()
+        ..color = _teal
+        ..strokeWidth = 2.8
+        ..style = PaintingStyle.stroke
+        ..strokeCap = StrokeCap.round
+        ..strokeJoin = StrokeJoin.round,
+    );
+  }
+
+  Path _seriesPath(Rect plot, List<int> values, int maxValue) {
+    final path = Path();
+    for (var index = 0; index < values.length; index++) {
+      final x = values.length == 1
+          ? plot.center.dx
+          : plot.left + plot.width * index / (values.length - 1);
+      final y = plot.bottom - plot.height * values[index] / maxValue;
+      if (index == 0) {
+        path.moveTo(x, y);
+      } else {
+        path.lineTo(x, y);
+      }
+    }
+    return path;
+  }
+
+  @override
+  bool shouldRepaint(covariant _CampaignActivityPainter oldDelegate) =>
+      oldDelegate.points != points ||
+      oldDelegate.gridColor != gridColor ||
+      oldDelegate.labelColor != labelColor;
 }

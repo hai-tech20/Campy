@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import 'legal_pages.dart';
+import '../services/username_rules.dart';
 
 /// Full-page registration flow.
 ///
@@ -20,6 +21,8 @@ class RegisterPage extends StatefulWidget {
 
 class _RegisterPageState extends State<RegisterPage> {
   final _emailController = TextEditingController();
+  final _nameController = TextEditingController();
+  final _usernameController = TextEditingController();
   final _passwordController = TextEditingController();
   final _confirmController = TextEditingController();
   final _phoneController = TextEditingController();
@@ -36,6 +39,8 @@ class _RegisterPageState extends State<RegisterPage> {
   @override
   void dispose() {
     _emailController.dispose();
+    _nameController.dispose();
+    _usernameController.dispose();
     _passwordController.dispose();
     _confirmController.dispose();
     _phoneController.dispose();
@@ -69,6 +74,8 @@ class _RegisterPageState extends State<RegisterPage> {
 
   Future<void> _submit() async {
     final email = _emailController.text.trim();
+    final name = _nameController.text.trim();
+    final username = normalizeUsername(_usernameController.text);
     final password = _passwordController.text;
     final confirm = _confirmController.text;
     final phoneDigits = _phoneController.text.replaceAll(RegExp(r'\D'), '');
@@ -77,6 +84,15 @@ class _RegisterPageState extends State<RegisterPage> {
     setState(() => _error = null);
     if (!email.contains('@')) {
       setState(() => _error = 'Enter a valid email address.');
+      return;
+    }
+    if (name.length < 2) {
+      setState(() => _error = 'Enter your name.');
+      return;
+    }
+    final usernameError = usernameValidationError(username);
+    if (usernameError != null) {
+      setState(() => _error = usernameError);
       return;
     }
     if (password.length < 8) {
@@ -110,6 +126,8 @@ class _RegisterPageState extends State<RegisterPage> {
         email: email,
         password: password,
         data: {
+          'name': name,
+          'username': username,
           'phone': '+256$phoneDigits',
           'date_of_birth': _formatDate(_dateOfBirth!),
           'course': course,
@@ -130,7 +148,9 @@ class _RegisterPageState extends State<RegisterPage> {
       if (mounted) setState(() => _error = error.message);
     } catch (_) {
       if (mounted) {
-        setState(() => _error = 'Could not create the account. Please try again.');
+        setState(
+          () => _error = 'Could not create the account. Please try again.',
+        );
       }
     } finally {
       if (mounted) setState(() => _isBusy = false);
@@ -163,6 +183,35 @@ class _RegisterPageState extends State<RegisterPage> {
             ),
           ),
           const SizedBox(height: 20),
+
+          Text('Name', style: labelStyle),
+          const SizedBox(height: 6),
+          TextField(
+            controller: _nameController,
+            textCapitalization: TextCapitalization.words,
+            autofillHints: const [AutofillHints.name],
+            decoration: const InputDecoration(
+              hintText: 'Your name',
+              prefixIcon: Icon(Icons.person_outline),
+            ),
+          ),
+          const SizedBox(height: 16),
+
+          Text('Username', style: labelStyle),
+          const SizedBox(height: 6),
+          TextField(
+            controller: _usernameController,
+            textCapitalization: TextCapitalization.none,
+            autocorrect: false,
+            decoration: const InputDecoration(
+              hintText: 'e.g. brian.kato',
+              prefixText: '@',
+              prefixIcon: Icon(Icons.alternate_email),
+              helperText:
+                  'Unique; lowercase letters, numbers, periods, underscores.',
+            ),
+          ),
+          const SizedBox(height: 16),
 
           Text('Email', style: labelStyle),
           const SizedBox(height: 6),

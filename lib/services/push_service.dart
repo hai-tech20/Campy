@@ -1,12 +1,13 @@
+import 'dart:async';
+
 import 'package:firebase_core/firebase_core.dart';
 import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
-import 'package:url_launcher/url_launcher.dart';
 
-import 'app_release_config.dart' as release_config;
+import 'app_update_service.dart';
 
 const _alertsChannelId = 'campy_alerts';
 
@@ -31,7 +32,8 @@ Future<void> campyPushBackgroundHandler(RemoteMessage message) async {
     );
     await plugin
         .resolvePlatformSpecificImplementation<
-            AndroidFlutterLocalNotificationsPlugin>()
+          AndroidFlutterLocalNotificationsPlugin
+        >()
         ?.createNotificationChannel(_alertsChannel);
     await plugin.show(
       id: title.hashCode & 0x7FFFFFFF,
@@ -68,9 +70,8 @@ NotificationDetails _headsUpDetails() => const NotificationDetails(
 /// Thin wrapper around Firebase Cloud Messaging and the local-notifications
 /// plugin used by Campy.
 ///
-/// Firebase is not configured in every build (there is no `google-services.json`
-/// yet), so every Firebase call is guarded: when initialisation fails the class
-/// reports [available] as `false` and all public methods become safe no-ops.
+/// Firebase configuration is supplied by each platform build, so every
+/// Firebase call is guarded and initialization failures are logged.
 /// Local notifications keep working without Firebase.
 class CampyPush {
   CampyPush._();
@@ -98,9 +99,10 @@ class CampyPush {
     var firebaseReady = true;
     try {
       await Firebase.initializeApp();
-    } catch (_) {
+    } catch (error) {
       // A missing google-services.json / GoogleService-Info.plist (or any
       // other Firebase setup problem) must never crash the app.
+      debugPrint('Campy Firebase initialization failed: $error');
       firebaseReady = false;
       _available = false;
     }
@@ -115,23 +117,39 @@ class CampyPush {
       await _createAndroidChannel(plugin);
 
       final messaging = FirebaseMessaging.instance;
-      await messaging.requestPermission(
+      final permission = await messaging.requestPermission(
         alert: true,
         badge: true,
         sound: true,
       );
-      // Every install listens for release alerts, signed in or not.
-      await messaging.subscribeToTopic('campy_updates');
+      if (permission.authorizationStatus == AuthorizationStatus.denied) {
+        debugPrint('Campy push notifications are disabled by device settings.');
+      }
 
       FirebaseMessaging.onBackgroundMessage(campyPushBackgroundHandler);
       FirebaseMessaging.onMessage.listen(_showForegroundNotification);
       FirebaseMessaging.onMessageOpenedApp.listen(_emitPathFromMessage);
+      messaging.onRegistered.listen(
+        (_) {
+          final userId = Supabase.instance.client.auth.currentUser?.id;
+          if (userId != null) unawaited(syncToken(userId));
+        },
+        onError: (Object error, StackTrace stackTrace) {
+          debugPrint('FCM registration listener failed: $error');
+        },
+      );
+      await messaging.register();
+      // APK release alerts only apply to Android installs.
+      if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android) {
+        await messaging.subscribeToTopic('campy_updates');
+      }
 
       final initial = await messaging.getInitialMessage();
       if (initial != null) _emitPathFromMessage(initial);
 
       _available = true;
-    } catch (_) {
+    } catch (error) {
+      debugPrint('Campy push setup failed: $error');
       _available = false;
     }
   }
@@ -167,8 +185,8 @@ class CampyPush {
         'register_push_token',
         params: {'p_token': token, 'p_platform': _platform},
       );
-    } catch (_) {
-      // A failed registration is non-fatal: it retries on the next sign-in.
+    } catch (error) {
+      debugPrint('Could not register the Campy push token: $error');
     }
   }
 
@@ -201,8 +219,10 @@ class CampyPush {
         _openPayload(launch?.notificationResponse?.payload);
       }
 
-      final android = plugin.resolvePlatformSpecificImplementation<
-          AndroidFlutterLocalNotificationsPlugin>();
+      final android = plugin
+          .resolvePlatformSpecificImplementation<
+            AndroidFlutterLocalNotificationsPlugin
+          >();
       await android?.requestNotificationsPermission();
     } catch (_) {
       // Never block startup on local-notification setup.
@@ -216,7 +236,8 @@ class CampyPush {
     try {
       await plugin
           .resolvePlatformSpecificImplementation<
-              AndroidFlutterLocalNotificationsPlugin>()
+            AndroidFlutterLocalNotificationsPlugin
+          >()
           ?.createNotificationChannel(channel);
     } catch (_) {
       // Only supported on Android 8.0+; harmless everywhere else.
@@ -234,9 +255,10 @@ class CampyPush {
           notification?.title ?? message.data['title']?.toString() ?? 'Campy';
       final body = notification?.body ?? message.data['body']?.toString();
       final id =
-          (message.messageId ?? DateTime.now().microsecondsSinceEpoch.toString())
-                  .hashCode &
-              0x7FFFFFFF;
+          (message.messageId ??
+                  DateTime.now().microsecondsSinceEpoch.toString())
+              .hashCode &
+          0x7FFFFFFF;
 
       await plugin.show(
         id: id,
@@ -277,10 +299,9 @@ class CampyPush {
   static void _openPayload(String? payload) {
     if (payload == null || payload.isEmpty) return;
     if (payload == 'app-update') {
-      launchUrl(
-        Uri.parse(release_config.apkDownloadUrl),
-        mode: LaunchMode.externalApplication,
-      );
+      if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android) {
+        unawaited(_openUpdateDownload());
+      }
       return;
     }
     onOpenPath?.call(payload);
@@ -288,7 +309,21 @@ class CampyPush {
 
   static void _emitPathFromMessage(RemoteMessage message) {
     final path = _pathFromData(message.data);
-    if (path != null) onOpenPath?.call(path);
+    if (path == 'app-update') {
+      if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android) {
+        unawaited(_openUpdateDownload());
+      }
+    } else if (path != null) {
+      onOpenPath?.call(path);
+    }
+  }
+
+  static Future<void> _openUpdateDownload() async {
+    try {
+      await openAppUpdateDownload();
+    } catch (error) {
+      debugPrint('Could not open the Campy update download: $error');
+    }
   }
 
   /// Derives a deep-link path from a push payload, or null when none is present.
@@ -308,6 +343,9 @@ class CampyPush {
 
     final wantedId = read('wanted_post_id');
     if (wantedId != null) return 'wanted/$wantedId';
+
+    final ticketId = read('ticket_id');
+    if (ticketId != null) return 'tickets';
 
     final conversationId = read('conversation_id');
     if (conversationId != null) return 'chat/$conversationId';

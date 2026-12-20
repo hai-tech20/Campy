@@ -1,0 +1,3 @@
+campy-ssentezo-relay-9-205-253-52.denmarkeast.cloudapp.azure.com {
+  reverse_proxy 127.0.0.1:3000
+}

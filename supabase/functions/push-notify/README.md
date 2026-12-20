@@ -7,7 +7,7 @@ Webhook** on `INSERT` into `public.notifications`.
 - Runtime: Deno (Supabase Edge Functions)
 - Env secrets: `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY` (auto-injected in
   Edge Functions), and `FCM_SERVICE_ACCOUNT` (the Firebase service-account JSON,
-  as a string)
+  as a string), plus `PUSH_WEBHOOK_SECRET` (shared with Supabase Vault)
 - Response contract: `200 { "sent": n }` on success; non-2xx with a JSON error
   otherwise
 - Dependencies: none beyond Deno built-ins, `fetch`, and Web Crypto
@@ -58,26 +58,31 @@ as required by FCM.
    ```bash
    supabase functions deploy push-notify --no-verify-jwt
    ```
-   `--no-verify-jwt` is recommended: the Database Webhook does not carry a user
-   JWT, so JWT verification must be disabled (the function only ever reads
-   `push_tokens` with the service-role key).
+   The Database Webhook does not carry a user JWT, so gateway JWT verification
+   must be disabled. The function itself rejects requests unless they include
+   the shared `x-campy-webhook` secret.
 
-5. **Wire up the Database Webhook.**
-   In the Supabase Dashboard go to **Database → Webhooks → Create a new hook**:
-   - **Table**: `public.notifications`
-   - **Events**: `INSERT`
-   - **Type**: `Supabase Edge Function`
-   - **Edge Function**: `push-notify`
-   - **HTTP method**: `POST`
+5. **Configure the private webhook secret.**
+   Generate a random secret with a password manager. Store that same value in
+   both places:
 
-   Alternatively add it to `supabase/config.toml` and run
-   `supabase db push`. The webhook POSTs a JSON body shaped like
-   `{ type, table, schema, record, old_record }`; the function reads `record`.
+   - Supabase Edge Function secret `PUSH_WEBHOOK_SECRET`
+   - Supabase **Database → Vault**, with the name
+     `campy_push_webhook_secret`
 
-   If you keep JWT verification enabled instead, add an `Authorization: Bearer
-   <service-role-or-anon-key>` header to the webhook request.
+   Never add the secret to source control or share it in chat.
 
-6. **Register device tokens from the app.**
+6. **Install the SQL notification trigger.**
+   Run `supabase/push_webhook_migration.sql` in the Supabase SQL Editor. It
+   forwards each `public.notifications` insert to `push-notify` using the Vault
+   secret. Do not also create a Dashboard webhook, or each notification will be
+   delivered twice.
+
+   If you use a Dashboard Database Webhook instead, configure the same
+   `x-campy-webhook` header with the Vault secret and do not install the SQL
+   trigger.
+
+7. **Register device tokens from the app.**
    Call the `public.register_push_token(p_token, p_platform)` RPC (defined in
    `supabase/push_welcome_wanted_migration.sql`) after the client obtains an FCM
    registration token, with `p_platform` being `ios`, `android`, or `web`.
@@ -88,4 +93,5 @@ as required by FCM.
   batch, and the endpoint reports how many messages FCM accepted as `sent`.
 - If a recipient has no stored tokens the function returns `200 { "sent": 0 }`.
 - The deep-link `path` plus `notification_id` / `kind` are included in the FCM
-  `data` block (always as strings) so the client can route the tap.
+  `data` block (always as strings) so the client can route the tap. Mention
+  notifications include the specific chat message id for in-chat navigation.

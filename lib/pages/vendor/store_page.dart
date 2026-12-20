@@ -18,10 +18,18 @@ const _teal = Color(0xFF2E8E86);
 /// and rendered for the id in [shopId]. Pass [initialShop] when the caller
 /// already has the shop loaded to avoid an extra fetch and a blank header.
 class StorePage extends StatefulWidget {
-  const StorePage({super.key, required this.shopId, this.initialShop});
+  const StorePage({
+    super.key,
+    required this.shopId,
+    this.initialShop,
+    this.onOpenListing,
+    this.onMessageSeller,
+  });
 
   final String shopId;
   final VendorShop? initialShop;
+  final Future<void> Function(String listingId)? onOpenListing;
+  final Future<void> Function(String sellerId, String sellerName)? onMessageSeller;
 
   @override
   State<StorePage> createState() => _StorePageState();
@@ -73,10 +81,6 @@ class _StorePageState extends State<StorePage> {
   Future<void> _call(String number) =>
       _launch(Uri(scheme: 'tel', path: number.trim()));
 
-  Future<void> _whatsapp(String number) {
-    final digits = number.replaceAll(RegExp(r'[^0-9]'), '');
-    return _launch(Uri.parse('https://wa.me/$digits'));
-  }
 
   Future<void> _launch(Uri uri) async {
     try {
@@ -235,10 +239,9 @@ class _StorePageState extends State<StorePage> {
 
   Widget _contactBlock(VendorShop shop) {
     final phone = shop.phone?.trim();
-    final whatsapp = shop.whatsapp?.trim();
     final hours = shop.hours?.trim();
     if ((phone == null || phone.isEmpty) &&
-        (whatsapp == null || whatsapp.isEmpty) &&
+        (shop.ownerId.isEmpty || widget.onMessageSeller == null) &&
         (hours == null || hours.isEmpty)) {
       return const SizedBox.shrink();
     }
@@ -253,11 +256,11 @@ class _StorePageState extends State<StorePage> {
                 phone,
                 onTap: () => _call(phone),
               ),
-            if (whatsapp != null && whatsapp.isNotEmpty)
+            if (shop.ownerId.isNotEmpty && widget.onMessageSeller != null)
               _infoRow(
                 Icons.chat_outlined,
-                whatsapp,
-                onTap: () => _whatsapp(whatsapp),
+                'Message seller',
+                onTap: () => widget.onMessageSeller!(shop.ownerId, shop.name),
               ),
             if (hours != null && hours.isNotEmpty)
               _infoRow(Icons.schedule_outlined, hours),
@@ -308,7 +311,11 @@ class _StorePageState extends State<StorePage> {
     final hasPhoto = product.photoPath != null && product.photoPath!.isNotEmpty;
     return Card(
       clipBehavior: Clip.antiAlias,
-      child: Column(
+      child: InkWell(
+        onTap: widget.onOpenListing == null
+            ? null
+            : () => widget.onOpenListing!(product.id),
+        child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           Expanded(
@@ -357,6 +364,7 @@ class _StorePageState extends State<StorePage> {
             ),
           ),
         ],
+        ),
       ),
     );
   }

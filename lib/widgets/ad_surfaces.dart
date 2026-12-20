@@ -1,6 +1,8 @@
 import 'dart:async';
+import 'dart:math';
 
 import 'package:flutter/material.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../services/ads_service.dart';
@@ -13,7 +15,50 @@ const _navy = Color(0xFF172746);
 const _teal = Color(0xFF2E8E86);
 
 bool _promoPopupShownThisProcess = false;
-int _promoPopupIndex = 0;
+const _lastPopupCampaignPrefix = 'campy_last_popup_campaign_';
+
+ActiveAd chooseNextPopupAd(
+  List<ActiveAd> ads, {
+  String? previousCampaignId,
+  Random? random,
+}) {
+  if (ads.isEmpty) throw ArgumentError.value(ads, 'ads', 'Must not be empty');
+  final alternatives = ads
+      .where((ad) => ad.campaignId != previousCampaignId)
+      .toList();
+  final choices = alternatives.isEmpty ? ads : alternatives;
+  return choices[(random ?? Random()).nextInt(choices.length)];
+}
+
+Future<ActiveAd> chooseNextPopupAdForUser(
+  List<ActiveAd> ads, {
+  required String userId,
+  Random? random,
+}) async {
+  final preferenceKey = '$_lastPopupCampaignPrefix$userId';
+  SharedPreferences? preferences;
+  String? previousCampaignId;
+  try {
+    preferences = await SharedPreferences.getInstance();
+    previousCampaignId = preferences.getString(preferenceKey);
+  } catch (error) {
+    debugPrint('Could not read the previous promo popup: $error');
+  }
+
+  final ad = chooseNextPopupAd(
+    ads,
+    previousCampaignId: previousCampaignId,
+    random: random,
+  );
+  if (preferences != null) {
+    try {
+      await preferences.setString(preferenceKey, ad.campaignId);
+    } catch (error) {
+      debugPrint('Could not save the selected promo popup: $error');
+    }
+  }
+  return ad;
+}
 
 /// A small, always-visible transparency label. Every ad shown to a member must
 /// carry this.
@@ -112,11 +157,9 @@ class _HomeBannerCarouselState extends State<HomeBannerCarousel> {
   }
 
   Future<void> _load() async {
-    final ads = await AdsService(client: widget.client).activeAds(
-      'banner',
-      universityId: widget.universityId,
-      limit: 4,
-    );
+    final ads = await AdsService(
+      client: widget.client,
+    ).activeAds('banner', universityId: widget.universityId, limit: 4);
     if (!mounted) return;
     setState(() => _ads = ads);
     if (ads.isNotEmpty) {
@@ -240,7 +283,11 @@ class _BannerPage extends StatelessWidget {
             ),
           ),
         ),
-        const Positioned(left: 10, top: 10, child: _SponsoredPill(onDark: true)),
+        const Positioned(
+          left: 10,
+          top: 10,
+          child: _SponsoredPill(onDark: true),
+        ),
         Positioned(
           left: 14,
           right: 14,
@@ -311,11 +358,9 @@ class _HomeSpotlightState extends State<HomeSpotlight> {
   }
 
   Future<void> _load() async {
-    final ads = await AdsService(client: widget.client).activeAds(
-      'spotlight',
-      universityId: widget.universityId,
-      limit: 4,
-    );
+    final ads = await AdsService(
+      client: widget.client,
+    ).activeAds('spotlight', universityId: widget.universityId, limit: 4);
     if (!mounted) return;
     setState(() => _ads = ads);
     if (ads.isNotEmpty) {
@@ -361,7 +406,7 @@ class _HomeSpotlightState extends State<HomeSpotlight> {
       mainAxisSize: MainAxisSize.min,
       children: [
         SizedBox(
-          height: 150,
+          height: 220,
           child: ClipRRect(
             borderRadius: BorderRadius.circular(14),
             child: PageView.builder(
@@ -423,8 +468,9 @@ class FeaturedVendorRail extends StatelessWidget {
   final void Function(ActiveAd ad) onOpen;
 
   Future<void> _open(BuildContext context, ActiveAd ad) async {
-    await AdsService(client: Supabase.instance.client)
-        .recordEvent(ad.campaignId, 'click');
+    await AdsService(
+      client: Supabase.instance.client,
+    ).recordEvent(ad.campaignId, 'click');
     if (!context.mounted) return;
     onOpen(ad);
   }
@@ -460,10 +506,7 @@ class FeaturedVendorRail extends StatelessWidget {
             separatorBuilder: (context, index) => const SizedBox(width: 12),
             itemBuilder: (context, index) {
               final ad = ads[index];
-              return _VendorCard(
-                ad: ad,
-                onTap: () => _open(context, ad),
-              );
+              return _VendorCard(ad: ad, onTap: () => _open(context, ad));
             },
           ),
         ),
@@ -553,7 +596,7 @@ class _VendorCard extends StatelessWidget {
   }
 }
 
-/// Shows the daily promo popup at most once per calendar day.
+/// Shows one promo popup per app process, choosing a different one on relaunch.
 Future<void> maybeShowPromoPopup(
   BuildContext context, {
   required SupabaseClient client,
@@ -563,15 +606,15 @@ Future<void> maybeShowPromoPopup(
   try {
     if (_promoPopupShownThisProcess) return;
 
-    final ads = await AdsService(client: client).activeAds(
-      'popup',
-      universityId: universityId,
-      limit: 4,
-    );
+    final ads = await AdsService(
+      client: client,
+    ).activeAds('popup', universityId: universityId, limit: 4);
     if (ads.isEmpty || !context.mounted) return;
 
-    final ad = ads[_promoPopupIndex % ads.length];
-    _promoPopupIndex = (_promoPopupIndex + 1) % 4;
+    final ad = await chooseNextPopupAdForUser(
+      ads,
+      userId: client.auth.currentUser?.id ?? 'guest',
+    );
     _promoPopupShownThisProcess = true;
     await AdsService(client: client).recordEvent(ad.campaignId, 'impression');
     if (!context.mounted) return;
@@ -642,8 +685,9 @@ class _PromoDialog extends StatelessWidget {
                     label: ad.ctaLabel ?? 'View offer',
                     style: FilledButton.styleFrom(backgroundColor: _orange),
                     onPressed: () async {
-                      await AdsService(client: client)
-                          .recordEvent(ad.campaignId, 'click');
+                      await AdsService(
+                        client: client,
+                      ).recordEvent(ad.campaignId, 'click');
                       if (!context.mounted) return;
                       Navigator.of(context).pop();
                       onOpen(ad);

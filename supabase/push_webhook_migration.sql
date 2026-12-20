@@ -23,6 +23,7 @@
 --     Type    : Supabase Edge Function
 --     Function: push-notify
 --     Method  : POST
+--     Header  : x-campy-webhook: <same value as PUSH_WEBHOOK_SECRET>
 --
 -- Everything here is safe to run more than once.
 
@@ -30,6 +31,8 @@
 -- On Supabase, extensions live in the `extensions` schema. Fall back to a plain
 -- install (local/dev setups without that schema) and, if neither works, keep the
 -- migration going — the trigger below already guards its HTTP call.
+create schema if not exists vault;
+
 do $do$
 begin
   create extension if not exists pg_net with schema extensions;
@@ -40,6 +43,17 @@ exception when others then
     raise notice 'pg_net unavailable; the push webhook will stay inactive until it is enabled';
   end;
 end $do$;
+
+do $do$
+begin
+  create extension if not exists supabase_vault with schema vault;
+exception when others then
+  raise notice 'Supabase Vault was not enabled; enable it before configuring push delivery';
+end $do$;
+
+-- Store the shared webhook secret in Supabase Vault as
+-- `campy_push_webhook_secret`, and set the same value as the Edge Function
+-- secret `PUSH_WEBHOOK_SECRET`. Never put the secret directly in this file.
 
 -- --- 2. Forward each new notification to the Edge Function -----------------
 -- `net.http_post` is fire-and-forget: it only queues the request, so it never
@@ -54,15 +68,24 @@ set search_path = ''
 as $$
 declare
   request_id bigint;
+  webhook_secret text;
 begin
   begin
+    select decrypted_secret into webhook_secret
+    from vault.decrypted_secrets
+    where name = 'campy_push_webhook_secret'
+    limit 1;
+
+    if webhook_secret is null or webhook_secret = '' then
+      raise warning 'Push webhook secret is missing from Supabase Vault; no push was queued';
+      return new;
+    end if;
+
     select net.http_post(
       url := 'https://kjgkvhvbabzgdladsqci.supabase.co/functions/v1/push-notify',
       headers := jsonb_build_object(
-        'Content-Type', 'application/json'
-        -- If the Edge Function keeps JWT verification enabled (i.e. it is NOT
-        -- deployed with --no-verify-jwt), also send an auth header:
-        --   'Authorization', 'Bearer <anon-or-service-role-key>'
+        'Content-Type', 'application/json',
+        'x-campy-webhook', webhook_secret
       ),
       body := jsonb_build_object(
         'type', 'INSERT',
