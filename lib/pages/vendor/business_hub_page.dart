@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
+import '../../services/events_service.dart';
 import '../../services/storage_service.dart';
 import '../../services/user_facing_errors.dart';
 import '../../services/vendor_service.dart';
@@ -671,7 +672,7 @@ class _BusinessHubState extends State<BusinessHub> {
     }
 
     final mobileMoneyReference = payment.method == PaymentMethod.mobileMoney
-        ? 'CAMPY-AD-${product.id}-${DateTime.now().microsecondsSinceEpoch}'
+        ? createPaymentReference()
         : null;
     setState(() => _busyProductId = product.id);
     try {
@@ -685,7 +686,7 @@ class _BusinessHubState extends State<BusinessHub> {
         );
       } else {
         final response = await widget.client.functions.invoke(
-          'ssentezo-gateway',
+          'nylonpay-gateway',
           body: {
             'action': 'advertise',
             'listingId': product.id,
@@ -1628,9 +1629,7 @@ class _BusinessHubState extends State<BusinessHub> {
                     'Wants board',
                     style: TextStyle(fontWeight: FontWeight.w900),
                   ),
-                  subtitle: const Text(
-                    'See what your campus is looking for.',
-                  ),
+                  subtitle: const Text('See what your campus is looking for.'),
                   trailing: const Icon(Icons.chevron_right),
                   onTap: widget.onOpenWants,
                 ),

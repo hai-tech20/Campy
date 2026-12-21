@@ -169,7 +169,7 @@ class WalletService {
     return [for (final row in rows) WalletTransaction.fromRow(row)];
   }
 
-  /// Asks Ssentezo for the latest status of each reserved wallet payment.
+  /// Asks Nylon Pay for the latest status of each reserved wallet payment.
   Future<void> reconcilePendingPayments() async {
     for (final rpc in [
       'wallet_pending_withdrawals',
@@ -186,7 +186,7 @@ class WalletService {
         }
         try {
           await client.functions.invoke(
-            'ssentezo-gateway',
+            'nylonpay-gateway',
             body: {
               'action': 'status',
               'externalReference': item['external_reference'],
@@ -323,7 +323,7 @@ class WalletService {
     if (!payment.success) {
       throw PaymentDeclinedException(
         payment.message ??
-            'Ssentezo could not complete the withdrawal. Please try again.',
+            'Nylon Pay could not complete the withdrawal. Please try again.',
       );
     }
     return (request['balance_ugx'] as num).round();
@@ -388,6 +388,13 @@ class PaymentsService {
         description: 'Campy order',
       ),
     );
+    if (payment.pending) {
+      throw PaymentPendingException(
+        payment.message ??
+            'Your order payment is processing. Do not retry yet.',
+        reference: payment.providerReference ?? reference,
+      );
+    }
     if (!payment.success) {
       throw PaymentDeclinedException(
         payment.message ?? 'The payment was not completed.',

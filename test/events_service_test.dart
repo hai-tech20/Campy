@@ -1,5 +1,7 @@
 import 'package:campy/services/events_service.dart';
+import 'package:campy/services/wallet_service.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:supabase_flutter/supabase_flutter.dart';
 
 CampyTicket _ticket(DateTime eventStartsAt) => CampyTicket(
   id: 'ticket-1',
@@ -18,7 +20,54 @@ CampyTicket _ticket(DateTime eventStartsAt) => CampyTicket(
   eventStartsAt: eventStartsAt,
 );
 
+class _PendingPaymentGateway implements PaymentGateway {
+  @override
+  Future<PaymentResult> charge(PaymentRequest request) async => PaymentResult(
+    success: false,
+    pending: true,
+    providerReference: request.reference,
+  );
+}
+
 void main() {
+  test('payment references are unique and do not contain customer data', () {
+    final references = List.generate(20, (_) => createPaymentReference());
+
+    expect(references.toSet(), hasLength(references.length));
+    expect(
+      references,
+      everyElement(
+        matches(
+          RegExp(
+            r'^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$',
+          ),
+        ),
+      ),
+    );
+  });
+
+  test('pending mobile-money orders are not recorded as paid', () async {
+    final previousGateway = campyPaymentGateway;
+    campyPaymentGateway = _PendingPaymentGateway();
+    try {
+      final service = PaymentsService(
+        client: SupabaseClient('https://example.supabase.co', 'test-key'),
+      );
+      await expectLater(
+        service.payListingWithMomo(
+          listingId: 'listing-1',
+          quantity: 1,
+          phone: '0700000000',
+          reference: createPaymentReference(),
+          amountUgx: 10000,
+        ),
+        throwsA(isA<PaymentPendingException>()),
+      );
+    } finally {
+      campyPaymentGateway = previousGateway;
+    }
+  });
+
   test('event ratings survive database parsing and offline caching', () {
     final event = CampyEvent.fromRow({
       'id': 'event-1',

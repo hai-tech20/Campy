@@ -9,7 +9,7 @@ Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   final client = await initializeCampySupabase();
   if (client != null) {
-    campyPaymentGateway = SsentezoGateway(client);
+    campyPaymentGateway = NylonPayGateway(client);
   }
   // Native push is set up before the first frame so a notification tap that
   // launches the app is delivered to the shell as soon as it is listening.

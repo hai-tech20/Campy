@@ -234,6 +234,8 @@ class _EventDetailPageState extends State<EventDetailPage> {
       }
       if (!mounted) return;
       await _showSuccess(ticket);
+    } on PaymentPendingException catch (error) {
+      if (mounted) _message(error.message, error: true);
     } on PaymentDeclinedException catch (error) {
       if (mounted) _message(error.message, error: true);
     } on PostgrestException catch (error) {

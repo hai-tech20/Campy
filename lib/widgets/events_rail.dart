@@ -16,11 +16,13 @@ class HomeEventsRail extends StatefulWidget {
     super.key,
     required this.client,
     this.universityId,
+    this.maximumPriceUgx,
     this.onSignInRequired,
   });
 
   final SupabaseClient client;
   final String? universityId;
+  final int? maximumPriceUgx;
   final Future<void> Function()? onSignInRequired;
 
   @override
@@ -28,14 +30,35 @@ class HomeEventsRail extends StatefulWidget {
 }
 
 class _HomeEventsRailState extends State<HomeEventsRail> {
-  late final Future<List<CampyEvent>> _events = _load();
+  late Future<List<CampyEvent>> _events;
 
-  Future<List<CampyEvent>> _load() =>
-      EventsService(client: widget.client).upcomingEvents(
-        universityId: widget.universityId,
-        limit: 10,
-        rankByRating: true,
-      );
+  @override
+  void initState() {
+    super.initState();
+    _events = _load();
+  }
+
+  @override
+  void didUpdateWidget(covariant HomeEventsRail oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.universityId != widget.universityId ||
+        oldWidget.maximumPriceUgx != widget.maximumPriceUgx) {
+      _events = _load();
+    }
+  }
+
+  Future<List<CampyEvent>> _load() async {
+    final events = await EventsService(client: widget.client).upcomingEvents(
+      universityId: widget.universityId,
+      limit: 10,
+      rankByRating: true,
+    );
+    final maximumPrice = widget.maximumPriceUgx;
+    if (maximumPrice == null) return events;
+    return events
+        .where((event) => event.ticketPriceUgx <= maximumPrice)
+        .toList(growable: false);
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -53,7 +76,7 @@ class _HomeEventsRailState extends State<HomeEventsRail> {
                   'Discover campus events',
                   style: Theme.of(context).textTheme.titleMedium?.copyWith(
                     fontWeight: FontWeight.w900,
-                    color: _navy,
+                    color: Theme.of(context).colorScheme.onSurface,
                   ),
                 ),
                 const Spacer(),
@@ -200,15 +223,20 @@ class _EventPosterCard extends StatelessWidget {
                       ),
                       const Spacer(),
                       Flexible(
-                        child: Text(
-                          formatUgx(event.ticketPriceUgx),
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          textAlign: TextAlign.right,
-                          style: const TextStyle(
-                            color: _orange,
-                            fontWeight: FontWeight.w900,
-                            fontSize: 12,
+                        child: Align(
+                          alignment: Alignment.centerRight,
+                          child: FittedBox(
+                            fit: BoxFit.scaleDown,
+                            child: Text(
+                              formatUgx(event.ticketPriceUgx),
+                              maxLines: 1,
+                              textAlign: TextAlign.right,
+                              style: const TextStyle(
+                                color: _orange,
+                                fontWeight: FontWeight.w900,
+                                fontSize: 12,
+                              ),
+                            ),
                           ),
                         ),
                       ),

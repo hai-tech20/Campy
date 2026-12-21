@@ -43,7 +43,7 @@ with other members.
 
 Campy connects buyers and sellers but is not a party to the underlying sale and
 does not guarantee an item's quality, safety or delivery. Campy wallet deposits
-and mobile-money payments are processed through Ssentezo. All prices are shown
+and mobile-money payments are processed through Nylon Pay. All prices are shown
 in Ugandan shillings (UGX).
 
 Campy charges a 3.5% service fee, added on top of the requested amount, when a

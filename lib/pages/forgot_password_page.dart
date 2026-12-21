@@ -20,10 +20,16 @@ const _teal = Color(0xFF2E8E86);
 ///   -> updateUser(UserAttributes(password: newPassword))
 /// ```
 class ForgotPasswordPage extends StatefulWidget {
-  const ForgotPasswordPage({super.key, required this.client, this.initialEmail});
+  const ForgotPasswordPage({
+    super.key,
+    required this.client,
+    this.initialEmail,
+    this.recoveryLinkVerified = false,
+  });
 
   final SupabaseClient client;
   final String? initialEmail;
+  final bool recoveryLinkVerified;
 
   @override
   State<ForgotPasswordPage> createState() => _ForgotPasswordPageState();
@@ -35,7 +41,7 @@ class _ForgotPasswordPageState extends State<ForgotPasswordPage> {
   final _passwordController = TextEditingController();
   final _confirmController = TextEditingController();
 
-  bool _codeSent = false;
+  late bool _codeSent = widget.recoveryLinkVerified;
   bool _showPassword = false;
   bool _showConfirm = false;
   bool _isBusy = false;
@@ -44,9 +50,8 @@ class _ForgotPasswordPageState extends State<ForgotPasswordPage> {
   Timer? _resendTimer;
   int _secondsRemaining = 0;
 
-  String get _redirectTo => kIsWeb
-      ? Uri.base.origin
-      : 'com.campy.app.campy://login-callback/';
+  String get _redirectTo =>
+      kIsWeb ? Uri.base.origin : 'com.campy.app.campy://login-callback/';
 
   @override
   void initState() {
@@ -109,7 +114,7 @@ class _ForgotPasswordPageState extends State<ForgotPasswordPage> {
       if (!mounted) return;
       setState(() => _codeSent = true);
       _startCountdown();
-      _showMessage('We emailed a 6-digit code to $email.');
+      _showMessage('We sent a password-reset email to $email.');
     } on AuthException catch (error) {
       if (!mounted) return;
       setState(() => _error = error.message);
@@ -134,7 +139,7 @@ class _ForgotPasswordPageState extends State<ForgotPasswordPage> {
       );
       if (!mounted) return;
       _startCountdown();
-      _showMessage('We emailed a new 6-digit code to $email.');
+      _showMessage('We sent a new password-reset email to $email.');
     } on AuthException catch (error) {
       if (!mounted) return;
       setState(() => _error = error.message);
@@ -152,7 +157,7 @@ class _ForgotPasswordPageState extends State<ForgotPasswordPage> {
     final password = _passwordController.text;
     final confirm = _confirmController.text;
 
-    if (code.length != 6) {
+    if (!widget.recoveryLinkVerified && code.length != 6) {
       setState(() => _error = 'Enter the 6-digit code from your email.');
       return;
     }
@@ -170,14 +175,14 @@ class _ForgotPasswordPageState extends State<ForgotPasswordPage> {
       _isBusy = true;
     });
     try {
-      await widget.client.auth.verifyOTP(
-        type: OtpType.recovery,
-        email: email,
-        token: code,
-      );
-      await widget.client.auth.updateUser(
-        UserAttributes(password: password),
-      );
+      if (!widget.recoveryLinkVerified) {
+        await widget.client.auth.verifyOTP(
+          type: OtpType.recovery,
+          email: email,
+          token: code,
+        );
+      }
+      await widget.client.auth.updateUser(UserAttributes(password: password));
       if (!mounted) return;
       _showMessage('Password updated. You can sign in now.');
       Navigator.of(context).pop(true);
@@ -214,7 +219,10 @@ class _ForgotPasswordPageState extends State<ForgotPasswordPage> {
         children: [
           _buildHeader(theme),
           const SizedBox(height: 20),
-          if (_codeSent) ..._buildVerifyPhase(theme) else ..._buildRequestPhase(theme),
+          if (_codeSent)
+            ..._buildVerifyPhase(theme)
+          else
+            ..._buildRequestPhase(theme),
         ],
       ),
     );
@@ -244,10 +252,12 @@ class _ForgotPasswordPageState extends State<ForgotPasswordPage> {
         const SizedBox(height: 6),
         Text(
           _codeSent
-              ? 'Enter the 6-digit code we emailed to '
-                  '${_emailController.text.trim()} and choose a new password.'
-              : 'We will email you a 6-digit verification code to reset your '
-                  'password.',
+              ? widget.recoveryLinkVerified
+                    ? 'Your reset link is verified. Choose a new password.'
+                    : 'Enter the 6-digit code we emailed to '
+                          '${_emailController.text.trim()} and choose a new password.'
+              : 'We will email you a reset link or a 6-digit code, depending on your '
+                    'email app.',
           style: theme.textTheme.bodyMedium?.copyWith(
             color: theme.colorScheme.onSurfaceVariant,
           ),
@@ -292,33 +302,35 @@ class _ForgotPasswordPageState extends State<ForgotPasswordPage> {
                 height: 22,
                 child: CircularProgressIndicator(strokeWidth: 2),
               )
-            : const Text('Send verification code'),
+            : const Text('Send reset email'),
       ),
     ];
   }
 
   List<Widget> _buildVerifyPhase(ThemeData theme) {
     return [
-      TextField(
-        controller: _codeController,
-        keyboardType: TextInputType.number,
-        maxLength: 6,
-        textAlign: TextAlign.center,
-        style: const TextStyle(
-          fontSize: 22,
-          fontWeight: FontWeight.w700,
-          letterSpacing: 12,
+      if (!widget.recoveryLinkVerified) ...[
+        TextField(
+          controller: _codeController,
+          keyboardType: TextInputType.number,
+          maxLength: 6,
+          textAlign: TextAlign.center,
+          style: const TextStyle(
+            fontSize: 22,
+            fontWeight: FontWeight.w700,
+            letterSpacing: 12,
+          ),
+          decoration: const InputDecoration(
+            counterText: '',
+            hintText: '000000',
+          ),
         ),
-        decoration: const InputDecoration(
-          counterText: '',
-          hintText: '000000',
+        const SizedBox(height: 12),
+        _buildInfoBanner(
+          theme,
+          'Use the code from your email, or open its password-reset link.',
         ),
-      ),
-      const SizedBox(height: 12),
-      _buildInfoBanner(
-        theme,
-        'The code expires shortly. If it has lapsed, request a new one below.',
-      ),
+      ],
       const SizedBox(height: 16),
       TextField(
         controller: _passwordController,
@@ -329,9 +341,7 @@ class _ForgotPasswordPageState extends State<ForgotPasswordPage> {
           hintText: 'At least 6 characters',
           prefixIcon: const Icon(Icons.lock_outline),
           suffixIcon: IconButton(
-            icon: Icon(
-              _showPassword ? Icons.visibility_off : Icons.visibility,
-            ),
+            icon: Icon(_showPassword ? Icons.visibility_off : Icons.visibility),
             onPressed: () => setState(() => _showPassword = !_showPassword),
           ),
         ),
@@ -348,9 +358,7 @@ class _ForgotPasswordPageState extends State<ForgotPasswordPage> {
           labelText: 'Confirm password',
           prefixIcon: const Icon(Icons.lock_reset),
           suffixIcon: IconButton(
-            icon: Icon(
-              _showConfirm ? Icons.visibility_off : Icons.visibility,
-            ),
+            icon: Icon(_showConfirm ? Icons.visibility_off : Icons.visibility),
             onPressed: () => setState(() => _showConfirm = !_showConfirm),
           ),
         ),
@@ -371,19 +379,21 @@ class _ForgotPasswordPageState extends State<ForgotPasswordPage> {
               )
             : const Text('Reset password'),
       ),
-      TextButton(
-        onPressed: (_isBusy || _secondsRemaining > 0) ? null : _resendCode,
-        child: Text(
-          _secondsRemaining > 0
-              ? 'Resend in ${_secondsRemaining}s'
-              : 'Resend code',
+      if (!widget.recoveryLinkVerified) ...[
+        TextButton(
+          onPressed: (_isBusy || _secondsRemaining > 0) ? null : _resendCode,
+          child: Text(
+            _secondsRemaining > 0
+                ? 'Resend in ${_secondsRemaining}s'
+                : 'Resend reset email',
+          ),
         ),
-      ),
-      TextButton.icon(
-        onPressed: _isBusy ? null : _editEmail,
-        icon: const Icon(Icons.arrow_back, size: 18),
-        label: const Text('Change email'),
-      ),
+        TextButton.icon(
+          onPressed: _isBusy ? null : _editEmail,
+          icon: const Icon(Icons.arrow_back, size: 18),
+          label: const Text('Change email'),
+        ),
+      ],
     ];
   }
 

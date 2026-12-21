@@ -70,8 +70,7 @@ class _EventAdvertisingPageState extends State<EventAdvertisingPage> {
       if (pin == null || !mounted) return;
     }
 
-    final externalReference =
-        'CAMPY-EVENT-AD-${widget.event.id}-${DateTime.now().microsecondsSinceEpoch}';
+    final externalReference = createPaymentReference();
     setState(() => _busy = true);
     try {
       if (payment.method == PaymentMethod.wallet) {
@@ -84,7 +83,7 @@ class _EventAdvertisingPageState extends State<EventAdvertisingPage> {
         );
       } else {
         final response = await widget.client.functions.invoke(
-          'ssentezo-gateway',
+          'nylonpay-gateway',
           body: {
             'action': 'advertise_event',
             'eventId': widget.event.id,

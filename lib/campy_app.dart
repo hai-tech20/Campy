@@ -675,6 +675,7 @@ class CampyHome extends StatefulWidget {
 
 class _CampyHomeState extends State<CampyHome> with WidgetsBindingObserver {
   final _searchController = TextEditingController();
+  final _homeSearchFocusNode = FocusNode();
   final _wantedSearchController = TextEditingController();
 
   /// 'all' | 'wanted' | 'gig' filter for the Wanted tab.
@@ -697,6 +698,8 @@ class _CampyHomeState extends State<CampyHome> with WidgetsBindingObserver {
     'Free giveaways',
   ];
   int _selectedTab = 0;
+  bool _homeSearchActive = false;
+  bool _passwordRecoveryPageOpen = false;
 
   /// Vendors normally see their Business hub on the second tab; this flips that
   /// tab to the Wants & Gigs board when they tap "Wants board" from Business.
@@ -868,6 +871,9 @@ class _CampyHomeState extends State<CampyHome> with WidgetsBindingObserver {
       });
     }
     _authSubscription = widget.client?.auth.onAuthStateChange.listen((state) {
+      if (state.event == AuthChangeEvent.passwordRecovery) {
+        unawaited(_openPasswordRecoveryPage());
+      }
       final nextUserId = state.session?.user.id;
       if (!mounted) return;
       final previousUserId = _chatCacheUserId;
@@ -940,6 +946,22 @@ class _CampyHomeState extends State<CampyHome> with WidgetsBindingObserver {
         unawaited(_maybePromptAccountType());
       }
     });
+  }
+
+  Future<void> _openPasswordRecoveryPage() async {
+    final client = widget.client;
+    if (!mounted || client == null || _passwordRecoveryPageOpen) return;
+    _passwordRecoveryPageOpen = true;
+    try {
+      await Navigator.of(context).push<void>(
+        MaterialPageRoute<void>(
+          builder: (_) =>
+              ForgotPasswordPage(client: client, recoveryLinkVerified: true),
+        ),
+      );
+    } finally {
+      _passwordRecoveryPageOpen = false;
+    }
   }
 
   void _setOnlinePresence(String? userId) {
@@ -1617,6 +1639,7 @@ class _CampyHomeState extends State<CampyHome> with WidgetsBindingObserver {
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _searchController.dispose();
+    _homeSearchFocusNode.dispose();
     _wantedSearchController.dispose();
     _chatSearchController.dispose();
     _places.dispose();
@@ -1965,12 +1988,14 @@ class _CampyHomeState extends State<CampyHome> with WidgetsBindingObserver {
             listingId: item.listing.id,
             quantity: item.quantity,
             phone: selection.phone,
-            reference: 'ORDER-${item.listing.id}',
+            reference: createPaymentReference(),
             amountUgx: item.subtotalUgx,
           );
         }
         sent++;
         doneIds.add(item.listing.id);
+      } on PaymentPendingException catch (error) {
+        failures.add('${item.listing.title} (${error.message})');
       } on PaymentDeclinedException catch (error) {
         failures.add('${item.listing.title} (${error.message})');
       } catch (_) {
@@ -3357,7 +3382,7 @@ class _CampyHomeState extends State<CampyHome> with WidgetsBindingObserver {
             listingId: listing.id,
             quantity: quantity,
             phone: selection.phone,
-            reference: 'ORDER-${listing.id}',
+            reference: createPaymentReference(),
             amountUgx: total,
           );
         }
@@ -3386,6 +3411,8 @@ class _CampyHomeState extends State<CampyHome> with WidgetsBindingObserver {
           );
         }
       }
+    } on PaymentPendingException catch (error) {
+      if (mounted) _showMessage(error.message, isError: true);
     } on PaymentDeclinedException catch (error) {
       if (mounted) _showMessage(error.message, isError: true);
     } on PostgrestException catch (error) {
@@ -4451,60 +4478,92 @@ class _CampyHomeState extends State<CampyHome> with WidgetsBindingObserver {
       child: Scaffold(
         appBar: AppBar(
           toolbarHeight: 72,
-          titleSpacing: 16,
-          title: Row(
-            children: [
-              const _BrandLockup(),
-              const SizedBox(width: 8),
-              Expanded(
-                child: _TopSearchField(
-                  controller: _searchController,
-                  onChanged: () => setState(() {}),
+          titleSpacing: _selectedTab == 0 ? 16 : null,
+          title: _selectedTab == 0
+              ? _homeSearchActive
+                    ? Row(
+                        children: [
+                          Expanded(
+                            child: _TopSearchField(
+                              controller: _searchController,
+                              focusNode: _homeSearchFocusNode,
+                              onTap: _activateHomeSearch,
+                              onChanged: () => setState(() {}),
+                            ),
+                          ),
+                          IconButton(
+                            tooltip: 'Close search',
+                            onPressed: _closeHomeSearch,
+                            icon: const Icon(Icons.close_rounded),
+                          ),
+                        ],
+                      )
+                    : Row(
+                        children: [
+                          const _BrandLockup(),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: _TopSearchField(
+                              controller: _searchController,
+                              focusNode: _homeSearchFocusNode,
+                              onTap: _activateHomeSearch,
+                              onChanged: () => setState(() {}),
+                            ),
+                          ),
+                        ],
+                      )
+              : Text(
+                  _selectedTab == 1
+                      ? (isVendor && !_vendorCommunityView
+                            ? 'Business'
+                            : 'Wanted')
+                      : _selectedTab == 3
+                      ? 'Chats'
+                      : 'Profile',
                 ),
-              ),
-            ],
-          ),
-          actions: [
-            IconButton(
-              tooltip: 'Cart',
-              onPressed: _openCart,
-              icon: Badge(
-                isLabelVisible: _cartCount > 0,
-                label: Text('$_cartCount'),
-                child: const Icon(Icons.shopping_cart_outlined),
-              ),
-            ),
-            PopupMenuButton<String>(
-              tooltip: 'Menu',
-              icon: const Icon(Icons.menu_rounded),
-              onSelected: (value) {
-                if (value == 'wallet') {
-                  _openWallet();
-                } else if (value == 'settings') {
-                  _openAccountSettings();
-                }
-              },
-              itemBuilder: (context) => const [
-                PopupMenuItem(
-                  value: 'wallet',
-                  child: ListTile(
-                    contentPadding: EdgeInsets.zero,
-                    leading: Icon(Icons.account_balance_wallet_outlined),
-                    title: Text('Wallet'),
+          actions: _homeSearchActive && _selectedTab == 0
+              ? const []
+              : [
+                  IconButton(
+                    tooltip: 'Cart',
+                    onPressed: _openCart,
+                    icon: Badge(
+                      isLabelVisible: _cartCount > 0,
+                      label: Text('$_cartCount'),
+                      child: const Icon(Icons.shopping_cart_outlined),
+                    ),
                   ),
-                ),
-                PopupMenuItem(
-                  value: 'settings',
-                  child: ListTile(
-                    contentPadding: EdgeInsets.zero,
-                    leading: Icon(Icons.settings_outlined),
-                    title: Text('Settings'),
+                  PopupMenuButton<String>(
+                    tooltip: 'Menu',
+                    icon: const Icon(Icons.menu_rounded),
+                    onSelected: (value) {
+                      if (value == 'wallet') {
+                        _openWallet();
+                      } else if (value == 'settings') {
+                        _openAccountSettings();
+                      }
+                    },
+                    itemBuilder: (context) => const [
+                      PopupMenuItem(
+                        value: 'wallet',
+                        child: ListTile(
+                          contentPadding: EdgeInsets.zero,
+                          leading: Icon(Icons.account_balance_wallet_outlined),
+                          title: Text('Wallet'),
+                        ),
+                      ),
+                      PopupMenuItem(
+                        value: 'settings',
+                        child: ListTile(
+                          contentPadding: EdgeInsets.zero,
+                          leading: Icon(Icons.settings_outlined),
+                          title: Text('Settings'),
+                        ),
+                      ),
+                    ],
                   ),
-                ),
-              ],
-            ),
-            const SizedBox(width: 8),
-          ],
+                  const SizedBox(width: 8),
+                ],
         ),
         body: SafeArea(
           top: false,
@@ -4513,67 +4572,76 @@ class _CampyHomeState extends State<CampyHome> with WidgetsBindingObserver {
             children: pages,
           ),
         ),
-        bottomNavigationBar: NavigationBar(
-          selectedIndex: _selectedTab,
-          onDestinationSelected: (index) {
-            if (index == 2) {
-              _openSellForm();
-              return;
-            }
-            if (index == 3) {
-              final userId = client?.auth.currentUser?.id;
-              if (userId != null) {
-                unawaited(_refreshEventShortcutVisibility(userId));
-              }
-            }
-            setState(() {
-              if (index != _selectedTab) {
-                _tabHistory.add(_selectedTab);
-                if (_tabHistory.length > 24) _tabHistory.removeAt(0);
-              }
-              _selectedTab = index;
-            });
-          },
-          destinations: [
-            NavigationDestination(
-              icon: Icon(Icons.storefront_outlined),
-              selectedIcon: Icon(Icons.storefront_rounded),
-              label: 'Home',
-            ),
-            NavigationDestination(
-              icon: Icon(
-                isVendor ? Icons.storefront_outlined : Icons.campaign_outlined,
+        bottomNavigationBar: _homeSearchActive && _selectedTab == 0
+            ? null
+            : NavigationBar(
+                selectedIndex: _selectedTab,
+                onDestinationSelected: (index) {
+                  if (index == 2) {
+                    _closeHomeSearch();
+                    _openSellForm();
+                    return;
+                  }
+                  if (index == 3) {
+                    final userId = client?.auth.currentUser?.id;
+                    if (userId != null) {
+                      unawaited(_refreshEventShortcutVisibility(userId));
+                    }
+                  }
+                  setState(() {
+                    _homeSearchActive = false;
+                    _homeSearchFocusNode.unfocus();
+                    if (index != _selectedTab) {
+                      _tabHistory.add(_selectedTab);
+                      if (_tabHistory.length > 24) _tabHistory.removeAt(0);
+                    }
+                    _selectedTab = index;
+                  });
+                },
+                destinations: [
+                  NavigationDestination(
+                    icon: Icon(Icons.storefront_outlined),
+                    selectedIcon: Icon(Icons.storefront_rounded),
+                    label: 'Home',
+                  ),
+                  NavigationDestination(
+                    icon: Icon(
+                      isVendor
+                          ? Icons.storefront_outlined
+                          : Icons.campaign_outlined,
+                    ),
+                    selectedIcon: Icon(
+                      isVendor
+                          ? Icons.storefront_rounded
+                          : Icons.campaign_rounded,
+                    ),
+                    label: isVendor ? 'Business' : 'Wanted',
+                  ),
+                  NavigationDestination(
+                    icon: Icon(Icons.add_circle_outline_rounded),
+                    selectedIcon: Icon(Icons.add_circle_rounded),
+                    label: 'Sell',
+                  ),
+                  NavigationDestination(
+                    icon: Badge(
+                      isLabelVisible: _unreadMessages > 0,
+                      label: Text('$_unreadMessages'),
+                      child: const Icon(Icons.chat_bubble_outline_rounded),
+                    ),
+                    selectedIcon: Icon(Icons.chat_bubble_rounded),
+                    label: 'Chats',
+                  ),
+                  NavigationDestination(
+                    icon: Badge(
+                      isLabelVisible: _totalAccountUnread > 0,
+                      label: Text('$_totalAccountUnread'),
+                      child: const Icon(Icons.person_outline_rounded),
+                    ),
+                    selectedIcon: Icon(Icons.person_rounded),
+                    label: 'Profile',
+                  ),
+                ],
               ),
-              selectedIcon: Icon(
-                isVendor ? Icons.storefront_rounded : Icons.campaign_rounded,
-              ),
-              label: isVendor ? 'Business' : 'Wanted',
-            ),
-            NavigationDestination(
-              icon: Icon(Icons.add_circle_outline_rounded),
-              selectedIcon: Icon(Icons.add_circle_rounded),
-              label: 'Sell',
-            ),
-            NavigationDestination(
-              icon: Badge(
-                isLabelVisible: _unreadMessages > 0,
-                label: Text('$_unreadMessages'),
-                child: const Icon(Icons.chat_bubble_outline_rounded),
-              ),
-              selectedIcon: Icon(Icons.chat_bubble_rounded),
-              label: 'Chats',
-            ),
-            NavigationDestination(
-              icon: Badge(
-                isLabelVisible: _totalAccountUnread > 0,
-                label: Text('$_totalAccountUnread'),
-                child: const Icon(Icons.person_outline_rounded),
-              ),
-              selectedIcon: Icon(Icons.person_rounded),
-              label: 'Profile',
-            ),
-          ],
-        ),
       ),
     );
   }
@@ -4631,9 +4699,145 @@ class _CampyHomeState extends State<CampyHome> with WidgetsBindingObserver {
     ),
   );
 
+  void _activateHomeSearch() {
+    if (_selectedTab != 0 || _homeSearchActive) return;
+    setState(() => _homeSearchActive = true);
+  }
+
+  void _closeHomeSearch() {
+    _homeSearchFocusNode.unfocus();
+    if (!mounted) return;
+    setState(() {
+      _homeSearchActive = false;
+      _searchController.clear();
+    });
+  }
+
+  Widget _buildHomeSearchSuggestions(ThemeData theme) {
+    final query = _searchController.text.trim();
+    final listings = _visibleListings.take(12).toList(growable: false);
+    final shops = _matchingShops.take(5).toList(growable: false);
+    return _pageContent(
+      ListView(
+        padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
+        children: [
+          if (query.isEmpty) ...[
+            Text(
+              'Try searching',
+              style: theme.textTheme.titleSmall?.copyWith(
+                fontWeight: FontWeight.w800,
+                color: theme.colorScheme.onSurfaceVariant,
+              ),
+            ),
+            const SizedBox(height: 8),
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: [
+                for (final suggestion in const ['Phone', 'Car', 'Book'])
+                  ActionChip(
+                    label: Text(suggestion),
+                    onPressed: () {
+                      _searchController.text = suggestion;
+                      _searchController.selection = TextSelection.collapsed(
+                        offset: suggestion.length,
+                      );
+                      setState(() {});
+                    },
+                  ),
+              ],
+            ),
+          ],
+          if (shops.isNotEmpty) ...[
+            const SizedBox(height: 12),
+            Text(
+              'Shops',
+              style: theme.textTheme.titleSmall?.copyWith(
+                fontWeight: FontWeight.w900,
+              ),
+            ),
+            const SizedBox(height: 4),
+            _storeSearchResults(shops),
+          ],
+          if (listings.isNotEmpty) ...[
+            const SizedBox(height: 12),
+            Text(
+              query.isEmpty ? 'Popular listings' : 'Suggestions',
+              style: theme.textTheme.titleSmall?.copyWith(
+                fontWeight: FontWeight.w900,
+              ),
+            ),
+            for (final listing in listings)
+              ListTile(
+                contentPadding: EdgeInsets.zero,
+                leading: listing.photoUrls.isEmpty
+                    ? CircleAvatar(
+                        backgroundColor:
+                            theme.colorScheme.surfaceContainerHighest,
+                        child: Icon(
+                          Icons.search_rounded,
+                          color: theme.colorScheme.onSurfaceVariant,
+                        ),
+                      )
+                    : ClipRRect(
+                        borderRadius: BorderRadius.circular(8),
+                        child: SizedBox(
+                          width: 44,
+                          height: 44,
+                          child: CampyImage(
+                            listing.photoUrls.first,
+                            fit: BoxFit.cover,
+                            errorWidget: Icon(
+                              Icons.image_outlined,
+                              color: theme.colorScheme.onSurfaceVariant,
+                            ),
+                          ),
+                        ),
+                      ),
+                title: Text(
+                  listing.title,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+                subtitle: Text(
+                  '${listing.category} · ${listing.priceLabel}',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+                trailing: Icon(
+                  Icons.north_west_rounded,
+                  size: 18,
+                  color: theme.colorScheme.onSurfaceVariant,
+                ),
+                onTap: () {
+                  _homeSearchFocusNode.unfocus();
+                  setState(() => _homeSearchActive = false);
+                  _openPurchaseSheet(listing);
+                },
+              ),
+          ],
+          if (query.isNotEmpty && shops.isEmpty && listings.isEmpty)
+            Padding(
+              padding: const EdgeInsets.only(top: 32),
+              child: Center(
+                child: Text(
+                  'No suggestions for “$query”. Try another search.',
+                  textAlign: TextAlign.center,
+                  style: theme.textTheme.bodyMedium?.copyWith(
+                    color: theme.colorScheme.onSurfaceVariant,
+                  ),
+                ),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+
   Widget _buildHome() {
     final theme = Theme.of(context);
     final dark = theme.brightness == Brightness.dark;
+    if (_homeSearchActive) return _buildHomeSearchSuggestions(theme);
     final listings = _visibleListings;
     final searching = _searchController.text.trim().isNotEmpty;
     final storeMatches = _matchingShops;
@@ -4803,6 +5007,9 @@ class _CampyHomeState extends State<CampyHome> with WidgetsBindingObserver {
               HomeEventsRail(
                 client: widget.client!,
                 universityId: _myUniversityId,
+                maximumPriceUgx: _priceFilter == 'Under max'
+                    ? _maximumPrice.round()
+                    : null,
                 onSignInRequired: _promptSignIn,
               ),
               const SizedBox(height: 16),
@@ -6942,9 +7149,16 @@ class _CampyToastState extends State<_CampyToast>
 }
 
 class _TopSearchField extends StatelessWidget {
-  const _TopSearchField({required this.controller, required this.onChanged});
+  const _TopSearchField({
+    required this.controller,
+    required this.focusNode,
+    required this.onTap,
+    required this.onChanged,
+  });
 
   final TextEditingController controller;
+  final FocusNode focusNode;
+  final VoidCallback onTap;
   final VoidCallback onChanged;
 
   @override
@@ -6954,7 +7168,8 @@ class _TopSearchField extends StatelessWidget {
       height: 40,
       child: TextField(
         controller: controller,
-        onTap: onChanged,
+        focusNode: focusNode,
+        onTap: onTap,
         onChanged: (_) => onChanged(),
         onTapOutside: (_) => FocusManager.instance.primaryFocus?.unfocus(),
         textInputAction: TextInputAction.search,
@@ -7193,7 +7408,7 @@ class _InterleavedListingFeed extends StatelessWidget {
               crossAxisCount: columns,
               crossAxisSpacing: 12,
               mainAxisSpacing: 12,
-              childAspectRatio: columns == 2 ? 0.68 : 0.70,
+              childAspectRatio: 0.60,
             ),
             itemBuilder: (context, index) {
               final listing = group[index];
@@ -7462,8 +7677,14 @@ class _ListingCardState extends State<_ListingCard> {
     final listing = widget.listing;
     final photos = listing.photoUrls;
     final isOnPromotion = listing.isOnPromotion;
+    final promotionBackground = theme.brightness == Brightness.dark
+        ? const Color(0xFF1E3328)
+        : _promotionBackground;
+    final promotionPrice = theme.brightness == Brightness.dark
+        ? const Color(0xFF8FE0AD)
+        : _promotionGreen;
     return Material(
-      color: isOnPromotion ? _promotionBackground : theme.colorScheme.surface,
+      color: isOnPromotion ? promotionBackground : theme.colorScheme.surface,
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(12),
         side: BorderSide(
@@ -7700,19 +7921,33 @@ class _ListingCardState extends State<_ListingCard> {
                   ),
                   const SizedBox(height: 3),
                   if (isOnPromotion && !listing.isFree)
-                    Text(
-                      'UGX ${_formatUgx(listing.priceUgx)}',
-                      style: TextStyle(
-                        color: theme.colorScheme.onSurfaceVariant,
-                        fontSize: 11,
-                        decoration: TextDecoration.lineThrough,
+                    SizedBox(
+                      width: double.infinity,
+                      child: FittedBox(
+                        alignment: Alignment.centerLeft,
+                        fit: BoxFit.scaleDown,
+                        child: Text(
+                          'UGX ${_formatUgx(listing.priceUgx)}',
+                          style: TextStyle(
+                            color: theme.colorScheme.onSurfaceVariant,
+                            fontSize: 11,
+                            decoration: TextDecoration.lineThrough,
+                          ),
+                        ),
                       ),
                     ),
-                  Text(
-                    listing.priceLabel,
-                    style: TextStyle(
-                      color: isOnPromotion ? _promotionGreen : _orange,
-                      fontWeight: FontWeight.w900,
+                  SizedBox(
+                    width: double.infinity,
+                    child: FittedBox(
+                      alignment: Alignment.centerLeft,
+                      fit: BoxFit.scaleDown,
+                      child: Text(
+                        listing.priceLabel,
+                        style: TextStyle(
+                          color: isOnPromotion ? promotionPrice : _orange,
+                          fontWeight: FontWeight.w900,
+                        ),
+                      ),
                     ),
                   ),
                 ],
@@ -11542,7 +11777,7 @@ class _ChatPageState extends State<_ChatPage> with WidgetsBindingObserver {
     setState(() => _sending = true);
     try {
       await _insertMessage(body: body, imagePath: null);
-      _messageController.clear();
+      if (_messageController.text.trim() == body) _messageController.clear();
       _scrollToBottom();
     } catch (error) {
       if (!isNetworkError(error)) {
@@ -11556,6 +11791,7 @@ class _ChatPageState extends State<_ChatPage> with WidgetsBindingObserver {
         return;
       }
       await _queueOfflineMessage(body);
+      if (_messageController.text.trim() == body) _messageController.clear();
       if (mounted) {
         showCampyToast(
           context,
@@ -11717,11 +11953,12 @@ class _ChatPageState extends State<_ChatPage> with WidgetsBindingObserver {
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            ListTile(
-              leading: const Icon(Icons.delete_outline_rounded),
-              title: const Text('Delete for me'),
-              onTap: () => Navigator.pop(context, 'for_me'),
-            ),
+            if (!widget.isOfficialInbox)
+              ListTile(
+                leading: const Icon(Icons.delete_outline_rounded),
+                title: const Text('Delete for me'),
+                onTap: () => Navigator.pop(context, 'for_me'),
+              ),
             if (own)
               ListTile(
                 leading: const Icon(Icons.delete_forever_outlined),
@@ -11741,8 +11978,10 @@ class _ChatPageState extends State<_ChatPage> with WidgetsBindingObserver {
       context: context,
       builder: (context) => AlertDialog(
         title: const Text('Delete for everyone?'),
-        content: const Text(
-          'This message will be removed for everyone in the conversation.',
+        content: Text(
+          widget.isOfficialInbox
+              ? 'This message will be removed for everyone in the channel.'
+              : 'This message will be removed for everyone in the conversation.',
         ),
         actions: [
           TextButton(
@@ -11805,7 +12044,9 @@ class _ChatPageState extends State<_ChatPage> with WidgetsBindingObserver {
     if (messageId == null || messageId.isEmpty) return;
     try {
       await widget.client.rpc(
-        'delete_chat_message_for_everyone',
+        widget.isOfficialInbox
+            ? 'delete_official_message_for_everyone'
+            : 'delete_chat_message_for_everyone',
         params: {'p_message_id': messageId},
       );
       final deletedAt = DateTime.now().toUtc().toIso8601String();
@@ -12209,8 +12450,7 @@ class _ChatPageState extends State<_ChatPage> with WidgetsBindingObserver {
                               onLongPress:
                                   messageId.isEmpty ||
                                       message['pending'] == true ||
-                                      deleted ||
-                                      widget.isOfficialInbox
+                                      deleted
                                   ? null
                                   : () => _showMessageActions(message),
                               child: _ChatBubble(
@@ -12774,7 +13014,7 @@ class _ChatBubble extends StatelessWidget {
             TimeOfDay.fromDateTime(createdAt!.toLocal()),
             alwaysUse24HourFormat: MediaQuery.of(context).alwaysUse24HourFormat,
           );
-    final showStatus = own && !pending && (hasText || imagePath != null);
+    final showStatus = own && (pending || hasText || imagePath != null);
 
     return Align(
       alignment: own ? Alignment.centerRight : Alignment.centerLeft,
@@ -12811,7 +13051,8 @@ class _ChatBubble extends StatelessWidget {
                           child: _PeerAvatar(peer: sender, radius: 11),
                         ),
                         const SizedBox(width: 6),
-                        Flexible(
+                        ConstrainedBox(
+                          constraints: BoxConstraints(maxWidth: maxWidth - 48),
                           child: InkWell(
                             onTap: onOpenProfile,
                             child: _VerifiedName(
@@ -12825,14 +13066,6 @@ class _ChatBubble extends StatelessWidget {
                             ),
                           ),
                         ),
-                        if (pending) ...[
-                          const SizedBox(width: 5),
-                          Icon(
-                            Icons.schedule_rounded,
-                            size: 13,
-                            color: theme.colorScheme.onSurfaceVariant,
-                          ),
-                        ],
                       ],
                     ),
                     const SizedBox(height: 5),
@@ -12900,7 +13133,7 @@ class _ChatBubble extends StatelessWidget {
                       ),
                     ),
                   if (hasText)
-                    InteractiveText(
+                    _ExpandableChatText(
                       text: text,
                       style: theme.textTheme.bodyLarge?.copyWith(
                         color: textColor,
@@ -13007,13 +13240,17 @@ class _ChatBubble extends StatelessWidget {
                             if (showStatus) ...[
                               const SizedBox(width: 4),
                               Icon(
-                                read
+                                pending
+                                    ? Icons.schedule_rounded
+                                    : read
                                     ? Icons.done_all_rounded
                                     : delivered
                                     ? Icons.done_all_rounded
                                     : Icons.check_rounded,
                                 size: 16,
-                                color: read
+                                color: pending
+                                    ? _orange
+                                    : read
                                     ? const Color(0xFF229A55)
                                     : scheme.onSurfaceVariant,
                               ),
@@ -13030,6 +13267,74 @@ class _ChatBubble extends StatelessWidget {
       ),
     );
   }
+}
+
+const double _chatCollapsedMessageHeight = 7 * 96 / 2.54;
+
+class _ExpandableChatText extends StatefulWidget {
+  const _ExpandableChatText({
+    required this.text,
+    required this.style,
+    this.onOpenLink,
+    this.onOpenMention,
+  });
+
+  final String text;
+  final TextStyle? style;
+  final ValueChanged<String>? onOpenLink;
+  final ValueChanged<String>? onOpenMention;
+
+  @override
+  State<_ExpandableChatText> createState() => _ExpandableChatTextState();
+}
+
+class _ExpandableChatTextState extends State<_ExpandableChatText> {
+  bool _expanded = false;
+
+  @override
+  Widget build(BuildContext context) => LayoutBuilder(
+    builder: (context, constraints) {
+      final painter = TextPainter(
+        text: TextSpan(text: widget.text, style: widget.style),
+        textDirection: Directionality.of(context),
+        textScaler: MediaQuery.textScalerOf(context),
+      )..layout(maxWidth: constraints.maxWidth);
+      final overflows = painter.height > _chatCollapsedMessageHeight;
+      final message = InteractiveText(
+        text: widget.text,
+        style: widget.style,
+        onOpenLink: widget.onOpenLink,
+        onOpenMention: widget.onOpenMention,
+      );
+      if (!overflows || _expanded) return message;
+      return Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          ClipRect(
+            child: SizedBox(
+              height: _chatCollapsedMessageHeight,
+              width: double.infinity,
+              child: Align(alignment: Alignment.topLeft, child: message),
+            ),
+          ),
+          GestureDetector(
+            onTap: () => setState(() => _expanded = true),
+            child: const Padding(
+              padding: EdgeInsets.only(top: 4),
+              child: Text(
+                'Read more',
+                style: TextStyle(
+                  color: Color(0xFF2E8E86),
+                  fontWeight: FontWeight.w800,
+                ),
+              ),
+            ),
+          ),
+        ],
+      );
+    },
+  );
 }
 
 /// Paints a rounded bubble with a small tail on the sender's top corner.
@@ -13309,16 +13614,19 @@ class _VerifiedBadge extends StatelessWidget {
   // page — a clean one-colour silhouette rather than a bitmap — so it reads
   // identically everywhere it trails a name.
   @override
-  Widget build(BuildContext context) => SizedBox.square(
-    dimension: size,
-    child: Stack(
-      alignment: Alignment.center,
-      children: [
-        Icon(Icons.verified_rounded, size: size, color: _verifiedGreen),
-        Icon(Icons.check_rounded, size: size * 0.52, color: Colors.white),
-      ],
-    ),
-  );
+  Widget build(BuildContext context) {
+    final background = Theme.of(context).colorScheme.surface;
+    return SizedBox.square(
+      dimension: size,
+      child: Stack(
+        alignment: Alignment.center,
+        children: [
+          Icon(Icons.verified_rounded, size: size, color: _verifiedGreen),
+          Icon(Icons.check_rounded, size: size * 0.52, color: background),
+        ],
+      ),
+    );
+  }
 }
 
 /// A member's name with the Campy verified badge trailing it on one line.

@@ -1225,7 +1225,7 @@ String _friendlyAdminWalletError(
     return 'No Campy account matches that number.';
   }
   if (message.contains('withdraw between')) {
-    return 'Enter an amount between UGX 500 and UGX 7,000,000.';
+    return 'Enter an amount between UGX 5,000 and UGX 7,000,000.';
   }
   if (message.contains('mobile money number')) {
     return 'Enter a valid mobile money number.';

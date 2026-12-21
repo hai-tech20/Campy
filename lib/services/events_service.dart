@@ -6,6 +6,19 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 import 'storage_service.dart';
 import 'user_facing_errors.dart';
 
+String createPaymentReference() {
+  final random = Random.secure();
+  final bytes = List<int>.generate(16, (_) => random.nextInt(256));
+  bytes[6] = (bytes[6] & 0x0f) | 0x40;
+  bytes[8] = (bytes[8] & 0x3f) | 0x80;
+  final hex = bytes
+      .map((byte) => byte.toRadixString(16).padLeft(2, '0'))
+      .join();
+  return '${hex.substring(0, 8)}-${hex.substring(8, 12)}-'
+      '${hex.substring(12, 16)}-${hex.substring(16, 20)}-'
+      '${hex.substring(20)}';
+}
+
 /// Groups the human label for each event type.
 String eventTypeLabel(String value) => switch (value) {
   'party' => 'Party',
@@ -449,10 +462,7 @@ class PaymentResult {
   final String? message;
 }
 
-/// Contract a real mobile-money provider must implement.
-///
-/// Swap [campyPaymentGateway] for the live implementation once the provider's
-/// API keys are added — nothing else in the app needs to change.
+/// Contract implemented by the configured mobile-money provider.
 abstract class PaymentGateway {
   Future<PaymentResult> charge(PaymentRequest request);
 }
@@ -470,9 +480,9 @@ class PlaceholderPaymentGateway implements PaymentGateway {
   }
 }
 
-/// Server-backed Ssentezo gateway. Credentials stay in Supabase Edge secrets.
-class SsentezoGateway implements PaymentGateway {
-  const SsentezoGateway(this.client);
+/// Server-backed Nylon Pay gateway. Credentials stay in Supabase Edge secrets.
+class NylonPayGateway implements PaymentGateway {
+  const NylonPayGateway(this.client);
 
   final SupabaseClient client;
 
@@ -483,7 +493,7 @@ class SsentezoGateway implements PaymentGateway {
     final isTrackedWalletPayment = isWithdrawal || isWalletDeposit;
     try {
       final response = await client.functions.invoke(
-        'ssentezo-gateway',
+        'nylonpay-gateway',
         body: {
           'action': isWithdrawal
               ? 'withdraw'
@@ -506,7 +516,7 @@ class SsentezoGateway implements PaymentGateway {
           providerReference: request.reference,
           message: isTrackedWalletPayment
               ? 'We could not confirm your payment. Check its status before trying again.'
-              : 'Ssentezo returned no response.',
+              : 'Nylon Pay returned no response.',
         );
       }
       final result = payload['result'];
@@ -519,9 +529,7 @@ class SsentezoGateway implements PaymentGateway {
         );
       }
       final data = result['data'];
-      final reference = data is Map
-          ? data['externalReference']?.toString()
-          : null;
+      final reference = data is Map ? data['reference']?.toString() : null;
       final status = data is Map ? data['transactionStatus']?.toString() : null;
       if (status == 'SUCCEEDED') {
         return PaymentResult(success: true, providerReference: reference);
@@ -539,26 +547,35 @@ class SsentezoGateway implements PaymentGateway {
       return const PaymentResult(
         success: false,
         message:
-            'Ssentezo could not complete the payment. Check the details and try again.',
+            'Nylon Pay could not complete the payment. Check the details and try again.',
       );
     } on FunctionException catch (error) {
+      final unconfirmed =
+          isTrackedWalletPayment ||
+          error.status >= 500 ||
+          isNetworkError(error);
       return PaymentResult(
         success: false,
-        pending: isTrackedWalletPayment,
-        providerReference: isTrackedWalletPayment ? request.reference : null,
+        pending: unconfirmed,
+        providerReference: unconfirmed ? request.reference : null,
         message: isTrackedWalletPayment
             ? 'We could not confirm your payment. Check its status before trying again.'
+            : unconfirmed
+            ? 'We could not confirm payment ${request.reference}. Do not retry until its status is verified.'
             : isNetworkError(error)
             ? noInternetMessage
             : 'The payment service is temporarily unavailable. Please try again.',
       );
     } catch (error) {
+      final unconfirmed = isTrackedWalletPayment || isNetworkError(error);
       return PaymentResult(
         success: false,
-        pending: isTrackedWalletPayment,
-        providerReference: isTrackedWalletPayment ? request.reference : null,
+        pending: unconfirmed,
+        providerReference: unconfirmed ? request.reference : null,
         message: isTrackedWalletPayment
             ? 'We could not confirm your payment. Check its status before trying again.'
+            : unconfirmed
+            ? 'We could not confirm payment ${request.reference}. Do not retry until its status is verified.'
             : userFacingError(
                 error,
                 fallback:
@@ -802,10 +819,17 @@ class EventsService {
         amountUgx: quote.unitPriceUgx,
         phone: buyerPhone,
         name: buyerName,
-        reference: event.id,
+        reference: createPaymentReference(),
         description: 'Ticket · ${event.title}',
       ),
     );
+    if (payment.pending) {
+      throw PaymentPendingException(
+        payment.message ??
+            'Your ticket payment is processing. Do not retry yet.',
+        reference: payment.providerReference,
+      );
+    }
     if (!payment.success) {
       throw PaymentDeclinedException(
         payment.message ?? 'The payment was not completed.',

@@ -550,11 +550,12 @@ class _MomoMovementPageState extends State<_MomoMovementPage> {
   Future<void> _submit() async {
     final amount = int.tryParse(_amount.text.replaceAll(RegExp(r'\D'), ''));
     final phone = _phone.text.trim();
-    if (amount == null || amount < 500) {
+    final minimum = _deposit ? 500 : 5000;
+    if (amount == null || amount < minimum) {
       setState(
         () => _error = _deposit
             ? 'Enter at least UGX 500.'
-            : 'Withdraw at least UGX 500.',
+            : 'Withdraw at least UGX 5,000.',
       );
       return;
     }
@@ -650,7 +651,7 @@ class _MomoMovementPageState extends State<_MomoMovementPage> {
       var checkFailed = false;
       try {
         await widget.client.functions.invoke(
-          'ssentezo-gateway',
+          'nylonpay-gateway',
           body: {'action': 'status', 'externalReference': reference},
         );
       } on FunctionException {
@@ -854,7 +855,7 @@ String _friendlyWalletError(Object error, {required String fallback}) {
     return 'Choose MTN or Airtel.';
   }
   if (message.contains('withdraw between')) {
-    return 'Withdraw between UGX 500 and UGX 7,000,000.';
+    return 'Withdraw between UGX 5,000 and UGX 7,000,000.';
   }
   return userFacingError(error, fallback: fallback);
 }

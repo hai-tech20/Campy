@@ -147,7 +147,11 @@ class _ShelfHeader extends StatelessWidget {
             height: 30,
             child: logo == null
                 ? _logoFallback()
-                : CampyImage(logo, fit: BoxFit.cover, errorWidget: _logoFallback()),
+                : CampyImage(
+                    logo,
+                    fit: BoxFit.cover,
+                    errorWidget: _logoFallback(),
+                  ),
           ),
         ),
         const SizedBox(width: 10),
@@ -218,6 +222,7 @@ class _ProductCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final theme = Theme.of(context);
     final path = product.photoPath;
     final imageUrl = path == null
         ? null
@@ -236,11 +241,11 @@ class _ProductCard extends StatelessWidget {
                 width: 144,
                 height: 116,
                 child: imageUrl == null
-                    ? _photoFallback()
+                    ? _photoFallback(context)
                     : CampyImage(
                         imageUrl,
                         fit: BoxFit.cover,
-                        errorWidget: _photoFallback(),
+                        errorWidget: _photoFallback(context),
                       ),
               ),
             ),
@@ -249,21 +254,27 @@ class _ProductCard extends StatelessWidget {
               product.title,
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
-              style: const TextStyle(
+              style: TextStyle(
                 fontWeight: FontWeight.w800,
-                color: _navy,
+                color: theme.colorScheme.onSurface,
                 fontSize: 13,
               ),
             ),
             const SizedBox(height: 2),
-            Text(
-              product.priceLabel,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: const TextStyle(
-                fontWeight: FontWeight.w900,
-                color: _orange,
-                fontSize: 13,
+            SizedBox(
+              width: 144,
+              child: FittedBox(
+                fit: BoxFit.scaleDown,
+                alignment: Alignment.centerLeft,
+                child: Text(
+                  product.priceLabel,
+                  maxLines: 1,
+                  style: const TextStyle(
+                    fontWeight: FontWeight.w900,
+                    color: _orange,
+                    fontSize: 13,
+                  ),
+                ),
               ),
             ),
           ],
@@ -272,13 +283,17 @@ class _ProductCard extends StatelessWidget {
     );
   }
 
-  Widget _photoFallback() => DecoratedBox(
+  Widget _photoFallback(BuildContext context) => DecoratedBox(
     decoration: BoxDecoration(
-      color: _navy.withValues(alpha: 0.06),
+      color: Theme.of(context).colorScheme.surfaceContainerHighest,
       borderRadius: BorderRadius.circular(14),
     ),
-    child: const Center(
-      child: Icon(Icons.image_outlined, color: _navy, size: 26),
+    child: Center(
+      child: Icon(
+        Icons.image_outlined,
+        color: Theme.of(context).colorScheme.onSurfaceVariant,
+        size: 26,
+      ),
     ),
   );
 }

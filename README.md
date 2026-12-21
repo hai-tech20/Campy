@@ -42,7 +42,7 @@ project URL is already configured in the code.
 
 `APP_APK_URL`, `APP_IOS_URL`, `APP_WINDOWS_URL`, and `APP_MACOS_URL` are optional
 build-time links. The Android download URL already has a default. Do not put a
-Supabase service-role key, Firebase service-account JSON, Ssentezo credentials,
+Supabase service-role key, Firebase service-account JSON, Nylon Pay credentials,
 or other private secrets in Vercel; those belong in the relevant Supabase Edge
 Function secrets.
 
@@ -118,6 +118,9 @@ Dashboard, open **SQL Editor** and run the SQL files in this order:
     “Delete for me” / sender-only “Delete for everyone” controls. Run after
     `schema.sql`, `chat_vendor_account_fixes_migration.sql`, and
     `chat_inbox_improvements_migration.sql`.
+    Then run [`supabase/campy_official_message_delete_migration.sql`](supabase/campy_official_message_delete_migration.sql)
+    after `campy_official_inbox_migration.sql` to enable sender-only deletion
+    in the shared Campy Official channel.
 24. [`supabase/username_mention_rename_migration.sql`](supabase/username_mention_rename_migration.sql)
     — updates stored mention handles after a username change. Run after
     `usernames_mentions_migration.sql` and
@@ -190,19 +193,17 @@ and **Google**, and add the redirect URLs your build uses (for Google OAuth the
 app uses `com.campy.app.campy://login-callback/` on mobile and the site origin
 on web).
 
-### Password-reset verification code (Resend)
+### Password reset (Resend)
 
-The Flutter reset screen already requests a recovery email, verifies its
-6-digit OTP, and then updates the password. To make Supabase send a code rather
-than only a link, open **Authentication > Email Templates > Reset Password**,
-set the subject to `Your Campy password reset code`, and use
-[`supabase/templates/password_recovery.html`](supabase/templates/password_recovery.html)
-as the message body. The important variable is `{{ .Token }}`. Keep the existing
-Resend SMTP configuration under **Authentication > SMTP Settings**; this
-template change does not require a function deployment or SQL migration.
-
-After saving, request a reset for a test account. The email should contain the
-code, and the app's code-entry screen should accept it. Do not share the code.
+The reset screen accepts the 6-digit recovery code and also handles a verified
+Supabase recovery link opened by the app. In **Authentication > URL
+Configuration**, allow `com.campy.app.campy://login-callback/` and the web
+origin used by your deployment. In **Authentication > Email Templates > Reset
+Password**, use
+[`supabase/templates/password_recovery.html`](supabase/templates/password_recovery.html),
+which includes both `{{ .ConfirmationURL }}` and `{{ .Token }}`. Keep the
+existing Resend SMTP configuration under **Authentication > SMTP Settings**.
+No database migration or function deployment is required for password reset.
 
 ### Storage
 
@@ -278,41 +279,53 @@ Android release alerts open the in-app APK download progress page. Installation
 still requires the user to approve Android's package installer and must use the
 same stable signing key as the installed app.
 
-## Ssentezo wallet payments
+## Nylon Pay
 
-The Flutter app calls the `ssentezo-gateway` Supabase Edge Function. That
-function authenticates app requests and forwards them to the Node relay in
-[`ssentezo-relay`](ssentezo-relay).
+The Flutter app calls the `nylonpay-gateway` Supabase Edge Function. API keys
+and webhook signing secrets must stay in Supabase Edge Function secrets; never
+put them in Flutter or source control.
 
-Keep `SSENTEZO_API_USER` and `SSENTEZO_API_KEY` as Supabase Edge secrets. Set
-`RELAY_SHARED_SECRET` on the VM and the matching `SSENTEZO_RELAY_TOKEN` Supabase
-Edge secret. Set `SSENTEZO_RELAY_URL` to the relay's HTTPS origin (without a
-path). Do not put these values in Flutter or source control, or send them over
-unencrypted public HTTP.
+Configure these Edge Function secrets:
 
-For the outbound-IP allowlist you identified, submit the bare IP
-`9.205.253.52` only, with no scheme, port, or path, after Azure confirms the
-public IP resource is static. The relay binds to loopback on port 3000; expose
-it through HTTPS instead of opening port 3000 publicly.
+- `NYLONPAY_API_KEY`
+- `NYLONPAY_API_SECRET`
+- `NYLONPAY_WEBHOOK_SECRET`
 
-The public API uses HTTP Basic authentication. Ssentezo documents callback
-requests as unsigned, sent once, and not retried; callbacks must be treated only
-as a signal and verified through the status endpoint before updating a wallet or
-order. Use the [official developer documentation](https://wallet.ssentezo.com/developers/getting-started)
-and [webhook guide](https://wallet.ssentezo.com/developers/webhooks).
+Use a matched Nylon Pay key pair. The functions infer the mode from the API-key
+prefix and fail closed unless the secret matches: `npk_test_` / `nps_test_` or
+`npk_live_` / `nps_live_`. In test mode the gateway requests simulated success
+outcomes; those options are only accepted by Nylon Pay for sandbox keys.
+Mobile-money collections must be at least UGX 500, and payouts at least
+UGX 5,000.
 
-Product ad mobile-money checkout is quoted and finalized by the
-`ssentezo-gateway` Edge Function; run the product-ad mobile-money SQL migration
-above and redeploy the function after updating it. Regular purchases and
-wallet payments continue to use the same gateway.
+To go live, replace the values of all three secrets above with the live API key,
+API secret, and live webhook signing secret. No Nylon Pay keys belong in
+Codemagic or the Flutter app; Supabase Edge Functions are the only runtime that
+needs them.
 
-For wallet deposits, also run
-[`supabase/wallet_deposits_migration.sql`](supabase/wallet_deposits_migration.sql)
-after `wallet_payments_migration.sql` and `platform_revenue_migration.sql`, then
-redeploy `ssentezo-gateway`. This migration records unique deposit requests,
-prevents client-side balance credits, and allows only the payment service to
-settle a verified deposit.
+Apply
+[`supabase/nylonpay_references_migration.sql`](supabase/nylonpay_references_migration.sql)
+after the wallet deposit and platform revenue migrations. Reconcile any pending
+Ssentezo wallet requests with Ssentezo before cutover; the new provider requires
+UUID references and cannot query legacy provider references.
 
-Deploy `supabase/functions/ssentezo-gateway` after the relay is configured.
-Test in a SANDBOX merchant account first, then switch to LIVE only after
-callback URLs and status verification are working.
+Deploy `nylonpay-gateway`, then deploy `nylonpay-webhook` with JWT verification
+disabled because Nylon Pay authenticates callbacks with its raw-body signature:
+
+```powershell
+supabase functions deploy nylonpay-gateway --project-ref <YOUR_PROJECT_REF>
+supabase functions deploy nylonpay-webhook --no-verify-jwt --project-ref <YOUR_PROJECT_REF>
+```
+
+Configure this callback URL in Nylon Pay:
+
+```text
+https://kjgkvhvbabzgdladsqci.supabase.co/functions/v1/nylonpay-webhook
+```
+
+The webhook validates the Nylon Pay signature, mode, currency, amount, and
+transaction type before settling pending wallet deposits, withdrawals, or
+platform payouts. Product and ticket purchases are finalized synchronously from
+the verified gateway response. Check the [Nylon Pay webhook guide](https://docs.nylonpay.com/docs/guides/webhooks)
+and [sandbox quick start](https://docs.nylonpay.com/docs/quickstart) before
+replacing the sandbox secrets with live credentials.

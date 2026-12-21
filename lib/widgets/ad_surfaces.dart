@@ -478,21 +478,24 @@ class FeaturedVendorRail extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     if (ads.isEmpty) return const SizedBox.shrink();
+    final theme = Theme.of(context);
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       mainAxisSize: MainAxisSize.min,
       children: [
-        const Row(
+        Row(
           children: [
-            Icon(Icons.storefront_outlined, size: 18, color: _navy),
-            SizedBox(width: 8),
+            Icon(
+              Icons.storefront_outlined,
+              size: 18,
+              color: theme.colorScheme.onSurface,
+            ),
+            const SizedBox(width: 8),
             Text(
               'Shops on campus',
-              style: TextStyle(
-                color: _navy,
+              style: theme.textTheme.titleMedium?.copyWith(
                 fontWeight: FontWeight.w900,
-                fontSize: 16,
               ),
             ),
           ],
@@ -523,15 +526,17 @@ class _VendorCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
     return SizedBox(
       width: 240,
       child: Card(
         margin: EdgeInsets.zero,
         elevation: 0,
-        color: Colors.white,
+        color: colors.surface,
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(14),
-          side: BorderSide(color: _navy.withValues(alpha: 0.08)),
+          side: BorderSide(color: colors.outlineVariant),
         ),
         child: InkWell(
           onTap: onTap,
@@ -548,8 +553,8 @@ class _VendorCard extends StatelessWidget {
                         ad.shopName,
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(
-                          color: _navy,
+                        style: TextStyle(
+                          color: colors.onSurface,
                           fontWeight: FontWeight.w900,
                           fontSize: 15,
                         ),
@@ -567,8 +572,8 @@ class _VendorCard extends StatelessWidget {
                   ad.title,
                   maxLines: 2,
                   overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(
-                    color: _navy,
+                  style: TextStyle(
+                    color: colors.onSurface,
                     fontWeight: FontWeight.w700,
                     fontSize: 13,
                   ),
@@ -580,7 +585,7 @@ class _VendorCard extends StatelessWidget {
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(
-                      color: _navy.withValues(alpha: 0.6),
+                      color: colors.onSurfaceVariant,
                       fontSize: 12,
                     ),
                   ),
