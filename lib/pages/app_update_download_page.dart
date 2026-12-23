@@ -8,6 +8,7 @@ import '../services/app_update_service.dart';
 const _orange = Color(0xFFF36B21);
 const _downloadIdPreference = 'campy.update.download_id';
 const _downloadBuildPreference = 'campy.update.download_build';
+final _downloadTimeout = const Duration(minutes: 10);
 
 class AppUpdateDownloadPage extends StatefulWidget {
   const AppUpdateDownloadPage({super.key, required this.info});
@@ -18,28 +19,93 @@ class AppUpdateDownloadPage extends StatefulWidget {
   State<AppUpdateDownloadPage> createState() => _AppUpdateDownloadPageState();
 }
 
-class _AppUpdateDownloadPageState extends State<AppUpdateDownloadPage> {
+class _AppUpdateDownloadPageState extends State<AppUpdateDownloadPage>
+    with WidgetsBindingObserver {
   Timer? _pollTimer;
   AppUpdateDownloadProgress? _progress;
   int? _downloadId;
   String? _error;
-  bool _starting = true;
+  bool _checkingPermission = true;
+  bool _starting = false;
   bool _polling = false;
   bool _installing = false;
   bool _needsInstallPermission = false;
+  DateTime? _downloadStartedAt;
 
-  bool get _downloading => _starting || (_progress?.isActive ?? false);
+  bool get _downloading =>
+      !_needsInstallPermission && (_starting || (_progress?.isActive ?? false));
 
   @override
   void initState() {
     super.initState();
-    unawaited(_resumeOrStartDownload());
+    WidgetsBinding.instance.addObserver(this);
+    unawaited(_prepareAndStart());
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed && _needsInstallPermission) {
+      unawaited(_checkInstallPermission(startWhenGranted: true));
+    }
   }
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _pollTimer?.cancel();
     super.dispose();
+  }
+
+  Future<void> _prepareAndStart() async {
+    setState(() {
+      _checkingPermission = true;
+      _error = null;
+    });
+    try {
+      final allowed = await canInstallAppUpdate();
+      if (!mounted) return;
+      setState(() => _checkingPermission = false);
+      if (!allowed) {
+        setState(() => _needsInstallPermission = true);
+        return;
+      }
+      await _resumeOrStartDownload();
+    } catch (error) {
+      if (!mounted) return;
+      setState(() {
+        _checkingPermission = false;
+        _needsInstallPermission = true;
+        _error = error.toString();
+      });
+    }
+  }
+
+  Future<void> _checkInstallPermission({required bool startWhenGranted}) async {
+    try {
+      final allowed = await canInstallAppUpdate();
+      if (!mounted) return;
+      setState(() {
+        _needsInstallPermission = !allowed;
+        _error = null;
+      });
+      if (allowed && startWhenGranted) {
+        await _resumeOrStartDownload();
+      }
+    } catch (error) {
+      if (!mounted) return;
+      setState(() => _error = error.toString());
+    }
+  }
+
+  Future<void> _askForInstallPermission() async {
+    try {
+      final granted = await requestInstallAppUpdatePermission();
+      if (!mounted) return;
+      await _checkInstallPermission(startWhenGranted: granted);
+    } catch (error) {
+      if (!mounted) return;
+      setState(() => _error = error.toString());
+    }
   }
 
   Future<void> _resumeOrStartDownload() async {
@@ -62,6 +128,7 @@ class _AppUpdateDownloadPageState extends State<AppUpdateDownloadPage> {
               _downloadId = previousId;
               _progress = progress;
               _starting = false;
+              _downloadStartedAt = DateTime.now();
             });
             if (progress.isActive) _schedulePolling();
             return;
@@ -99,7 +166,7 @@ class _AppUpdateDownloadPageState extends State<AppUpdateDownloadPage> {
         _progress = null;
         _downloadId = null;
         _error = null;
-        _needsInstallPermission = false;
+        _downloadStartedAt = DateTime.now();
       });
     }
     try {
@@ -133,7 +200,7 @@ class _AppUpdateDownloadPageState extends State<AppUpdateDownloadPage> {
   void _schedulePolling() {
     _pollTimer?.cancel();
     _pollTimer = Timer.periodic(
-      const Duration(milliseconds: 500),
+      const Duration(seconds: 1),
       (_) => unawaited(_pollDownload()),
     );
   }
@@ -145,13 +212,20 @@ class _AppUpdateDownloadPageState extends State<AppUpdateDownloadPage> {
     try {
       final progress = await getAppUpdateDownloadProgress(id);
       if (!mounted) return;
+      final startedAt = _downloadStartedAt;
+      final timedOut =
+          progress.isActive &&
+          startedAt != null &&
+          DateTime.now().difference(startedAt) > _downloadTimeout;
       setState(() {
         _progress = progress;
-        _error = progress.state == AppUpdateDownloadState.failed
+        _error = timedOut
+            ? 'The update took too long to download. Check your connection and try again.'
+            : progress.state == AppUpdateDownloadState.failed
             ? 'Download failed (code ${progress.reason}). Check your connection and retry.'
             : null;
       });
-      if (!progress.isActive) _pollTimer?.cancel();
+      if (!progress.isActive || timedOut) _pollTimer?.cancel();
     } catch (error) {
       _pollTimer?.cancel();
       if (mounted) {
@@ -166,6 +240,7 @@ class _AppUpdateDownloadPageState extends State<AppUpdateDownloadPage> {
   }
 
   Future<void> _retry() async {
+    _pollTimer?.cancel();
     try {
       final previousId = _downloadId;
       if (previousId != null) await cancelAppUpdateDownload(previousId);
@@ -180,6 +255,7 @@ class _AppUpdateDownloadPageState extends State<AppUpdateDownloadPage> {
   }
 
   Future<void> _cancelDownload() async {
+    _pollTimer?.cancel();
     try {
       final id = _downloadId;
       if (id != null) await cancelAppUpdateDownload(id);
@@ -229,10 +305,10 @@ class _AppUpdateDownloadPageState extends State<AppUpdateDownloadPage> {
     final fraction = progress?.fraction;
 
     return PopScope(
-      canPop: !_downloading,
+      canPop: !_downloading && !_checkingPermission,
       child: Scaffold(
         appBar: AppBar(
-          automaticallyImplyLeading: !_downloading,
+          automaticallyImplyLeading: !_downloading && !_checkingPermission,
           title: const Text('Updating Campy'),
         ),
         body: SafeArea(
@@ -263,14 +339,19 @@ class _AppUpdateDownloadPageState extends State<AppUpdateDownloadPage> {
                           ),
                           const SizedBox(height: 12),
                           Text(
-                            completed
+                            _needsInstallPermission
+                                ? 'Allow Campy to install updates from this source before downloading.'
+                                : completed
                                 ? 'The update is downloaded. Install it to finish updating Campy.'
                                 : 'Keep this screen open while the update downloads.',
                             textAlign: TextAlign.center,
                           ),
                           const SizedBox(height: 24),
                           LinearProgressIndicator(
-                            value: completed ? 1 : fraction,
+                            value:
+                                _checkingPermission || _needsInstallPermission
+                                ? 0
+                                : (completed ? 1 : fraction),
                             minHeight: 8,
                             borderRadius: BorderRadius.circular(8),
                           ),
@@ -282,8 +363,15 @@ class _AppUpdateDownloadPageState extends State<AppUpdateDownloadPage> {
                           if (_needsInstallPermission) ...[
                             const SizedBox(height: 16),
                             const Text(
-                              'Allow Campy to install apps from this source in Android Settings, then return and tap Install update.',
+                              'Android will ask you to allow installation from this source. '
+                              'Turn it on, return to Campy, and the update will continue.',
                               textAlign: TextAlign.center,
+                            ),
+                            const SizedBox(height: 16),
+                            FilledButton.icon(
+                              onPressed: _askForInstallPermission,
+                              icon: const Icon(Icons.settings_rounded),
+                              label: const Text('Allow installation'),
                             ),
                           ],
                           if (_error != null) ...[
@@ -297,7 +385,12 @@ class _AppUpdateDownloadPageState extends State<AppUpdateDownloadPage> {
                             ),
                           ],
                           const SizedBox(height: 28),
-                          if (completed)
+                          if (_needsInstallPermission || _checkingPermission)
+                            OutlinedButton(
+                              onPressed: () => Navigator.of(context).pop(),
+                              child: const Text('Not now'),
+                            )
+                          else if (completed)
                             FilledButton.icon(
                               onPressed: _installing ? null : _install,
                               icon: _installing
@@ -357,6 +450,8 @@ class _AppUpdateDownloadPageState extends State<AppUpdateDownloadPage> {
   }
 
   String _statusLabel(AppUpdateDownloadProgress? progress, bool completed) {
+    if (_checkingPermission) return 'Checking install permission…';
+    if (_needsInstallPermission) return 'Install permission needed';
     if (_starting) return 'Starting download…';
     if (_error != null) return 'Download did not finish';
     if (completed) return 'Download complete';

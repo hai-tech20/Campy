@@ -83,7 +83,7 @@ class _EventAdvertisingPageState extends State<EventAdvertisingPage> {
         );
       } else {
         final response = await widget.client.functions.invoke(
-          'nylonpay-gateway',
+          'obpay-gateway',
           body: {
             'action': 'advertise_event',
             'eventId': widget.event.id,

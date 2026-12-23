@@ -10,6 +10,7 @@ class InteractiveText extends StatefulWidget {
     this.overflow,
     this.onOpenLink,
     this.onOpenMention,
+    this.textWidthBasis = TextWidthBasis.parent,
   });
 
   final String text;
@@ -18,6 +19,7 @@ class InteractiveText extends StatefulWidget {
   final TextOverflow? overflow;
   final ValueChanged<String>? onOpenLink;
   final ValueChanged<String>? onOpenMention;
+  final TextWidthBasis textWidthBasis;
 
   @override
   State<InteractiveText> createState() => _InteractiveTextState();
@@ -127,6 +129,7 @@ class _InteractiveTextState extends State<InteractiveText> {
       TextSpan(style: widget.style, children: spans),
       maxLines: widget.maxLines,
       overflow: widget.overflow ?? TextOverflow.clip,
+      textWidthBasis: widget.textWidthBasis,
     );
   }
 

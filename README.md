@@ -249,83 +249,100 @@ Generated assets are consumed by `UniversityLogo`, which uses a stable
 monogram/icon fallback when an image is unavailable or fails to load. Re-run
 `flutter pub get` after changing the catalog or assets.
 
+## Keys and secrets inventory
+
+ObPay and Firebase server credentials must never be embedded in the Flutter
+app, the web bundle, or Codemagic. Put each value in exactly the stores below.
+
+| Key / secret | Where to add it | Used for |
+| --- | --- | --- |
+| `OBPAY_SECRET_KEY` | **Supabase Edge secrets only** (`supabase secrets set OBPAY_SECRET_KEY="sk_live_..."`). Get it from https://obpay.online/dashboard/api-keys. | `obpay-gateway` + `obpay-webhook` authenticate to `https://obpay.online/api/public/v1` and verify every transaction via `GET /transactions/{reference}`. |
+| `OBPAY_WEBHOOK_SECRET` | **Supabase Edge secrets** and the ObPay webhook registration (dashboard or `POST /webhooks` with the same signing secret). | `obpay-webhook` verifies `X-ObPay-Signature` = HMAC-SHA256 hex of the raw body. |
+| `FCM_SERVICE_ACCOUNT` | **Supabase Edge secrets** (full Firebase service-account JSON as a single string). | `push-notify` mints Firebase OAuth2 tokens to deliver native pushes even when the app is closed. |
+| `PUSH_WEBHOOK_SECRET` | **Supabase Edge secrets** AND **Supabase Vault** as `campy_push_webhook_secret` (same random value). | Authorises `pg_net` calls from `deliver_push_on_notification()` into `push-notify` for every `notifications` INSERT. |
+| `UPDATE_BROADCAST_SECRET` | **Supabase Edge secrets** AND **Codemagic** `campy_secrets` SECURE variable (same value). | Authorises the `campy_updates` broadcast from the Codemagic release workflow. |
+| `GOOGLE_SERVICES_JSON` | **Codemagic** `campy_secrets` SECURE variable (full contents of `android/app/google-services.json`); local Android dev also needs the file at that path (git-ignored). | Firebase Android app config for FCM tokens and closed-app pushes in the `.apk`. |
+| `SUPABASE_PUBLISHABLE_KEY` | **Codemagic** `campy_secrets` SECURE variable, **Vercel** env / local `.env` and `dart_defines.json`. | Public Supabase anon key baked into the app/web build. Safe to ship; RLS protects data. |
+| `GITHUB_TOKEN` | **Codemagic** `campy_secrets` SECURE variable (GitHub PAT with `repo` scope). | Publishes `campy.apk` + `version.json` to the `android-latest` GitHub release. |
+| `campy_keystore` | **Codemagic** App settings -> Code signing identities (upload keystore; exports `CM_KEYSTORE_PATH`, `CM_KEYSTORE_PASSWORD`, `CM_KEY_ALIAS`, `CM_KEY_PASSWORD`). | Signs the release `.apk`. Its SHA-256 must match `web/assetlinks.json` for Android App Links and in-app updates. |
+
+Do **not** add `OBPAY_SECRET_KEY`, `OBPAY_WEBHOOK_SECRET`, `FCM_SERVICE_ACCOUNT`
+or `PUSH_WEBHOOK_SECRET` to Codemagic, `.env`, Vercel, or Flutter source. The
+old `NYLONPAY_API_KEY` / `NYLONPAY_API_SECRET` / `NYLONPAY_WEBHOOK_SECRET` Edge
+secrets may remain set but are no longer used.
+
 ## Native push notifications
 
 Native push delivery requires Firebase outside source control:
 
-- Add `android/app/google-services.json`.
+- Add `android/app/google-services.json` locally, and set `GOOGLE_SERVICES_JSON`
+  in Codemagic so every release `.apk` includes it.
 - Add `ios/Runner/GoogleService-Info.plist` and enable Push Notifications and Background Modes.
 - Configure Supabase Edge secret `FCM_SERVICE_ACCOUNT` with the Firebase service-account JSON.
 - Configure the same random value as `PUSH_WEBHOOK_SECRET` in Edge Function secrets
   and as `campy_push_webhook_secret` in Supabase Vault.
 - Deploy `supabase/functions/push-notify` with JWT verification disabled, then
-  run `supabase/push_webhook_migration.sql`.
-- After `user_mentions_notifications_migration.sql` and the push webhook,
-  run `supabase/campy_official_channel_push_migration.sql` to push each new
-  Official-channel post to every other unblocked member. Mentioned members get
-  one mention alert instead of a duplicate.
-- Run `supabase/push_token_cleanup_migration.sql` after
-  `push_welcome_wanted_migration.sql` so sign-out unregisters that device's
-  push token from the previous account.
+  run `supabase/push_webhook_migration.sql`. Do not also create the same hook in
+  the Dashboard (that would deliver every push twice).
+- After `user_mentions_notifications_migration.sql`, run
+  `supabase/campy_official_channel_push_migration.sql`,
+  `supabase/obpay_notifications_migration.sql`, and
+  `supabase/push_token_cleanup_migration.sql`.
 - Do not commit Firebase config or service-account files.
 
-The app already requests permission, registers FCM tokens after sign-in,
+The app requests notification permission, registers FCM tokens after sign-in,
 subscribes to Campy release alerts, displays foreground notifications, and
-routes notification taps to listings, chats, Wanted posts, or profiles.
-Other notification-producing features (direct messages, orders, announcements,
-same-university listings, and event reminders) use the shared notification
-webhook and are pushed to each recipient's registered devices.
-Android release alerts open the in-app APK download progress page. Installation
-still requires the user to approve Android's package installer and must use the
-same stable signing key as the installed app.
+routes notification taps to listings, chats, Wanted posts, tickets, wallet, or
+profiles. Because every notification is written to `public.notifications` and
+forwarded by `deliver_push_on_notification()`, phones receive pushes while the
+app is closed for: nearby product/gig/want posts, promotions and discounts,
+new inbox messages, Campy Official posts, Campy Support replies, and mentions.
+Android release alerts open the in-app update page, which asks for Android's
+install-permission before downloading and then installs the validated APK. The
+release must use the same stable signing key as the installed app.
 
-## Nylon Pay
+## ObPay (active payment aggregator)
 
-The Flutter app calls the `nylonpay-gateway` Supabase Edge Function. API keys
-and webhook signing secrets must stay in Supabase Edge Function secrets; never
-put them in Flutter or source control.
+The Flutter app calls `obpay-gateway`; Nylon Pay files remain in the repo but
+are disconnected at runtime. API and webhook secrets stay in Supabase Edge
+secrets and never reach Flutter or Codemagic.
 
-Configure these Edge Function secrets:
+Configure these two Edge secrets:
 
-- `NYLONPAY_API_KEY`
-- `NYLONPAY_API_SECRET`
-- `NYLONPAY_WEBHOOK_SECRET`
+- `OBPAY_SECRET_KEY` — merchant secret key from https://obpay.online/dashboard/api-keys
+- `OBPAY_WEBHOOK_SECRET` — webhook signing secret (separate from the API key)
 
-Use a matched Nylon Pay key pair. The functions infer the mode from the API-key
-prefix and fail closed unless the secret matches: `npk_test_` / `nps_test_` or
-`npk_live_` / `nps_live_`. In test mode the gateway requests simulated success
-outcomes; those options are only accepted by Nylon Pay for sandbox keys.
-Mobile-money collections must be at least UGX 500, and payouts at least
-UGX 5,000.
+Run these migrations after the wallet, advertising and notification migrations:
 
-To go live, replace the values of all three secrets above with the live API key,
-API secret, and live webhook signing secret. No Nylon Pay keys belong in
-Codemagic or the Flutter app; Supabase Edge Functions are the only runtime that
-needs them.
+- `supabase/obpay_payment_intents_migration.sql` (persists advertising intents so
+  signed webhooks can settle ads even when the app is closed)
+- `supabase/obpay_seller_payouts_migration.sql` (credits the lister's wallet
+  immediately for paid-up-front / PDF / soft-copy listings, keeps pay-on-delivery
+  held until delivery confirmation, and applies promo discounts to wallet pays)
+- `supabase/obpay_notifications_migration.sql` (promotion/discount and nearby
+  gig/want push coverage)
 
-Apply
-[`supabase/nylonpay_references_migration.sql`](supabase/nylonpay_references_migration.sql)
-after the wallet deposit and platform revenue migrations. Reconcile any pending
-Ssentezo wallet requests with Ssentezo before cutover; the new provider requires
-UUID references and cannot query legacy provider references.
-
-Deploy `nylonpay-gateway`, then deploy `nylonpay-webhook` with JWT verification
-disabled because Nylon Pay authenticates callbacks with its raw-body signature:
+Deploy both functions (`obpay-webhook` needs JWT verification disabled because
+ObPay authenticates callbacks with its raw-body HMAC signature):
 
 ```powershell
-supabase functions deploy nylonpay-gateway --project-ref <YOUR_PROJECT_REF>
-supabase functions deploy nylonpay-webhook --no-verify-jwt --project-ref <YOUR_PROJECT_REF>
+supabase functions deploy obpay-gateway --project-ref <YOUR_PROJECT_REF>
+supabase functions deploy obpay-webhook --no-verify-jwt --project-ref <YOUR_PROJECT_REF>
 ```
 
-Configure this callback URL in Nylon Pay:
+Register this webhook in ObPay (`POST /webhooks` or the ObPay dashboard) with
+events `collection.success`, `collection.failed`, `payout.success`,
+`payout.failed`, using `OBPAY_WEBHOOK_SECRET` as the signing secret:
 
 ```text
-https://kjgkvhvbabzgdladsqci.supabase.co/functions/v1/nylonpay-webhook
+https://kjgkvhvbabzgdladsqci.supabase.co/functions/v1/obpay-webhook
 ```
 
-The webhook validates the Nylon Pay signature, mode, currency, amount, and
-transaction type before settling pending wallet deposits, withdrawals, or
-platform payouts. Product and ticket purchases are finalized synchronously from
-the verified gateway response. Check the [Nylon Pay webhook guide](https://docs.nylonpay.com/docs/guides/webhooks)
-and [sandbox quick start](https://docs.nylonpay.com/docs/quickstart) before
-replacing the sandbox secrets with live credentials.
+The gateway demands a unique UUID reference, submits `POST /collect` or
+`POST /payouts` in UGX, and never treats a creation response, redirect or
+callback alone as payment confirmation. `obpay-webhook` verifies the signature,
+re-checks the transaction with `GET /transactions/{reference}` (exact reference,
+amount, currency, type and success status), and settles once via the existing
+idempotent RPCs. HTTP 202 `submission_state: "uncertain"` leaves the reference
+locked: the app tells the user to check status instead of auto-resending a
+charge. See https://obpay.online/docs for the live API contract.

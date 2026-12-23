@@ -1244,7 +1244,14 @@ class _CampyHomeState extends State<CampyHome> with WidgetsBindingObserver {
     try {
       final info = await checkForAppUpdate();
       if (!mounted) return;
-      if (info == null || !info.updateAvailable) {
+      if (info == null) {
+        showCampyToast(
+          context,
+          'Updates are available on Android. Check your connection and try again.',
+        );
+        return;
+      }
+      if (!info.updateAvailable) {
         showCampyToast(context, 'This Campy version is already up to date.');
         return;
       }
@@ -1960,6 +1967,44 @@ class _CampyHomeState extends State<CampyHome> with WidgetsBindingObserver {
     var sent = 0;
     final failures = <String>[];
     final doneIds = <String>[];
+    if (paid.isNotEmpty && selection!.method == PaymentMethod.mobileMoney) {
+      // One mobile-money prompt for the whole cart. Each line is then recorded
+      // against the same verified reference so the buyer is never charged twice.
+      final reference = createPaymentReference();
+      final payment = await campyPaymentGateway.charge(
+        PaymentRequest(
+          amountUgx: total,
+          phone: selection.phone,
+          name: '',
+          reference: reference,
+          description: 'Campy cart',
+        ),
+      );
+      if (payment.pending) {
+        failures.add(
+          '${paid.length} paid item(s): ${payment.message ?? 'Your payment is processing. Do not retry yet.'}',
+        );
+      } else if (!payment.success) {
+        failures.addAll(paid.map((item) => item.listing.title));
+      } else {
+        for (final item in paid) {
+          try {
+            await payments.recordListingMomo(
+              listingId: item.listing.id,
+              quantity: item.quantity,
+              phone: selection.phone,
+              reference: payment.providerReference ?? reference,
+            );
+            sent++;
+            doneIds.add(item.listing.id);
+          } catch (_) {
+            failures.add(
+              '${item.listing.title} (paid; reference ${payment.providerReference ?? reference})',
+            );
+          }
+        }
+      }
+    }
     for (final item in free) {
       try {
         await client.rpc(
@@ -1975,31 +2020,23 @@ class _CampyHomeState extends State<CampyHome> with WidgetsBindingObserver {
         failures.add(item.listing.title);
       }
     }
-    for (final item in paid) {
-      try {
-        if (selection!.method == PaymentMethod.wallet) {
+    if (paid.isNotEmpty && selection!.method == PaymentMethod.wallet) {
+      for (final item in paid) {
+        try {
           await payments.payListingWithWallet(
             listingId: item.listing.id,
             quantity: item.quantity,
             pin: pin!,
           );
-        } else {
-          await payments.payListingWithMomo(
-            listingId: item.listing.id,
-            quantity: item.quantity,
-            phone: selection.phone,
-            reference: createPaymentReference(),
-            amountUgx: item.subtotalUgx,
-          );
+          sent++;
+          doneIds.add(item.listing.id);
+        } on PaymentPendingException catch (error) {
+          failures.add('${item.listing.title} (${error.message})');
+        } on PaymentDeclinedException catch (error) {
+          failures.add('${item.listing.title} (${error.message})');
+        } catch (_) {
+          failures.add(item.listing.title);
         }
-        sent++;
-        doneIds.add(item.listing.id);
-      } on PaymentPendingException catch (error) {
-        failures.add('${item.listing.title} (${error.message})');
-      } on PaymentDeclinedException catch (error) {
-        failures.add('${item.listing.title} (${error.message})');
-      } catch (_) {
-        failures.add(item.listing.title);
       }
     }
     if (!mounted) return;
@@ -2603,6 +2640,7 @@ class _CampyHomeState extends State<CampyHome> with WidgetsBindingObserver {
             unawaited(_refreshLatestChatMessages(userId, messages, revision));
           },
           onError: (Object error, StackTrace stackTrace) {
+            if (isNetworkError(error)) return;
             if (mounted && client.auth.currentUser?.id == userId) {
               _showMessage(
                 userFacingError(
@@ -2623,6 +2661,8 @@ class _CampyHomeState extends State<CampyHome> with WidgetsBindingObserver {
         .listen(
           (_) => unawaited(_refreshOfficialUnread(userId)),
           onError: (Object error, StackTrace stackTrace) {
+            // Realtime streams reconnect on their own; never spam offline toasts.
+            if (isNetworkError(error)) return;
             if (mounted && client.auth.currentUser?.id == userId) {
               _showMessage(
                 userFacingError(
@@ -2747,24 +2787,11 @@ class _CampyHomeState extends State<CampyHome> with WidgetsBindingObserver {
             _unreadByConversation.values.fold<int>(0, (a, b) => a + b) + count;
       });
     } on PostgrestException catch (error) {
-      if (mounted && client.auth.currentUser?.id == userId) {
-        _showMessage(
-          userFacingError(
-            error,
-            fallback: 'Could not load Campy Official messages.',
-          ),
-          isError: true,
-        );
-      }
+      if (isNetworkError(error)) return;
+      debugPrint('Could not refresh Campy Official unread count: $error');
     } catch (error) {
-      if (mounted && client.auth.currentUser?.id == userId) {
-        _showMessage(
-          userFacingError(
-            error,
-            fallback: 'Could not load Campy Official unread messages.',
-          ),
-        );
-      }
+      if (isNetworkError(error)) return;
+      debugPrint('Could not refresh Campy Official unread messages: $error');
     }
   }
 
@@ -4871,7 +4898,7 @@ class _CampyHomeState extends State<CampyHome> with WidgetsBindingObserver {
             ),
           ] else if (!searching)
             _WelcomeBanner(onSell: _openSellForm),
-          if (_listings.isEmpty)
+          if (_listings.isEmpty && _shops.isEmpty)
             _EmptyState(
               icon: Icons.storefront_outlined,
               title: 'No listings yet',
@@ -5032,7 +5059,7 @@ class _CampyHomeState extends State<CampyHome> with WidgetsBindingObserver {
               const SizedBox.shrink()
             else if (listings.isEmpty && _isLoadingListings)
               const _FeedSkeleton()
-            else if (listings.isEmpty)
+            else if (listings.isEmpty && _shops.isEmpty)
               _EmptyState(
                 icon: Icons.search_off_rounded,
                 title: 'No finds in this category',
@@ -6119,11 +6146,16 @@ class _CampyHomeState extends State<CampyHome> with WidgetsBindingObserver {
                 // without another query, and so the search field has data.
                 _conversations = conversations;
                 if (snapshot.hasError && conversations.isEmpty) {
-                  return const _EmptyState(
-                    icon: Icons.cloud_off_outlined,
-                    title: 'Chats unavailable',
-                    message: 'Please try again in a moment.',
-                  );
+                  return isNetworkError(snapshot.error!)
+                      ? const _OfflineSilhouette(
+                          message:
+                              'No internet connection. Chats will load automatically.',
+                        )
+                      : const _EmptyState(
+                          icon: Icons.cloud_off_outlined,
+                          title: 'Chats unavailable',
+                          message: 'Please try again in a moment.',
+                        );
                 }
                 if (conversations.isEmpty) {
                   return const _EmptyState(
@@ -7394,6 +7426,23 @@ class _InterleavedListingFeed extends StatelessWidget {
           : 2;
       final itemsPerGroup = columns * 3;
       final groups = <Widget>[];
+      void addStore(VendorShop shop) {
+        groups.add(const SizedBox(height: 12));
+        groups.add(
+          _InterleavedStoreCard(
+            shop: shop,
+            listings: allListings
+                .where((listing) => listing.sellerId == shop.ownerId)
+                .take(12)
+                .toList(growable: false),
+            onTap: () => onOpenStore(shop),
+            onOpenListing: onOpenListing,
+          ),
+        );
+        groups.add(const SizedBox(height: 12));
+      }
+
+      var shownShops = 0;
       for (var start = 0; start < listings.length; start += itemsPerGroup) {
         final end = (start + itemsPerGroup) > listings.length
             ? listings.length
@@ -7422,24 +7471,24 @@ class _InterleavedListingFeed extends StatelessWidget {
             },
           ),
         );
-        final shopIndex = start ~/ itemsPerGroup;
-        if (shopIndex < shops.length) {
-          groups.add(const SizedBox(height: 12));
-          groups.add(
-            _InterleavedStoreCard(
-              shop: shops[shopIndex],
-              listings: allListings
-                  .where(
-                    (listing) => listing.sellerId == shops[shopIndex].ownerId,
-                  )
-                  .take(12)
-                  .toList(growable: false),
-              onTap: () => onOpenStore(shops[shopIndex]),
-              onOpenListing: onOpenListing,
-            ),
-          );
-          groups.add(const SizedBox(height: 12));
+        final rowsInBatch = (group.length + columns - 1) ~/ columns;
+        final isLastBatch = end >= listings.length;
+        // One store after every 3 full rows of products. When fewer than 3
+        // rows remain at the end, the next store takes the following row
+        // (e.g. 2 product rows -> store on row 3).
+        final showStoreHere =
+            shownShops < shops.length &&
+            (rowsInBatch >= 3 || (isLastBatch && rowsInBatch > 0));
+        if (showStoreHere) {
+          addStore(shops[shownShops]);
+          shownShops++;
         }
+      }
+      // More stores than products: show the remaining stores one after another
+      // instead of hiding them behind an empty feed.
+      while (shownShops < shops.length) {
+        addStore(shops[shownShops]);
+        shownShops++;
       }
       return Column(children: groups);
     },
@@ -10868,7 +10917,9 @@ class _NotificationInboxState extends State<_NotificationInbox> {
               future: _notifications,
               builder: (context, snapshot) {
                 if (snapshot.hasError) {
-                  return const Center(child: Text('Could not load alerts.'));
+                  return isNetworkError(snapshot.error!)
+                      ? const _OfflineSilhouette()
+                      : const Center(child: Text('Could not load alerts.'));
                 }
                 if (!snapshot.hasData) {
                   return const Center(child: _LoadingBadge(size: 56));
@@ -12386,9 +12437,15 @@ class _ChatPageState extends State<_ChatPage> with WidgetsBindingObserver {
                             ).compareTo(_chatTime(b['created_at'])),
                           );
                       if (messages.isEmpty) {
-                        return const Center(
-                          child: Text('Start the conversation.'),
-                        );
+                        return snapshot.hasError &&
+                                isNetworkError(snapshot.error!)
+                            ? const _OfflineSilhouette(
+                                message:
+                                    'No internet connection. Messages will load automatically.',
+                              )
+                            : const Center(
+                                child: Text('Start the conversation.'),
+                              );
                       }
                       if (messages.length != _lastCount) {
                         _lastCount = messages.length;
@@ -12510,6 +12567,7 @@ class _ChatPageState extends State<_ChatPage> with WidgetsBindingObserver {
                                     : null,
                                 highlighted: _highlightedMessageId == messageId,
                                 deleted: deleted,
+                                isOfficialChannel: widget.isOfficialInbox,
                               ),
                             ),
                           );
@@ -12968,6 +13026,7 @@ class _ChatBubble extends StatelessWidget {
     this.isMentioned = false,
     this.onMentionJump,
     this.highlighted = false,
+    this.isOfficialChannel = false,
   });
 
   final SupabaseClient client;
@@ -12999,6 +13058,7 @@ class _ChatBubble extends StatelessWidget {
   final bool isMentioned;
   final VoidCallback? onMentionJump;
   final bool highlighted;
+  final bool isOfficialChannel;
 
   @override
   Widget build(BuildContext context) {
@@ -13015,6 +13075,9 @@ class _ChatBubble extends StatelessWidget {
             alwaysUse24HourFormat: MediaQuery.of(context).alwaysUse24HourFormat,
           );
     final showStatus = own && (pending || hasText || imagePath != null);
+    // In Campy Official, the small profile picture sits outside the bubble and
+    // the bubble tail points directly at it. The sender name stays in place.
+    final outsideOfficialAvatar = !own && showTail && isOfficialChannel;
 
     return Align(
       alignment: own ? Alignment.centerRight : Alignment.centerLeft,
@@ -13027,241 +13090,294 @@ class _ChatBubble extends StatelessWidget {
         ),
         child: ConstrainedBox(
           constraints: BoxConstraints(maxWidth: maxWidth),
-          child: CustomPaint(
-            painter: _BubblePainter(
-              color: bg,
-              own: own,
-              showTail: showTail,
-              highlighted: highlighted,
-              highlightColor: scheme.primary,
-            ),
-            child: Padding(
-              padding: const EdgeInsets.fromLTRB(13, 9, 13, 9),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  if (showTail) ...[
-                    Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        InkWell(
-                          onTap: onOpenProfile,
-                          customBorder: const CircleBorder(),
-                          child: _PeerAvatar(peer: sender, radius: 11),
-                        ),
-                        const SizedBox(width: 6),
-                        ConstrainedBox(
-                          constraints: BoxConstraints(maxWidth: maxWidth - 48),
-                          child: InkWell(
-                            onTap: onOpenProfile,
-                            child: _VerifiedName(
-                              name:
-                                  sender?.name ??
-                                  (own ? 'You' : 'Campus member'),
-                              verified: sender?.verified ?? false,
-                              style: theme.textTheme.labelMedium?.copyWith(
-                                fontWeight: FontWeight.w900,
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              if (outsideOfficialAvatar) ...[
+                Padding(
+                  padding: const EdgeInsets.only(top: 2),
+                  child: InkWell(
+                    onTap: onOpenProfile,
+                    customBorder: const CircleBorder(),
+                    child: const _OfficialAvatar(radius: 11),
+                  ),
+                ),
+                const SizedBox(width: 6),
+              ],
+              Flexible(
+                fit: FlexFit.loose,
+                child: ConstrainedBox(
+                  constraints: BoxConstraints(
+                    maxWidth: maxWidth - (outsideOfficialAvatar ? 30 : 0),
+                  ),
+                  child: IntrinsicWidth(
+                    child: CustomPaint(
+                      painter: _BubblePainter(
+                      color: bg,
+                      own: own,
+                      showTail: showTail,
+                      highlighted: highlighted,
+                      highlightColor: scheme.primary,
+                    ),
+                    child: Padding(
+                      padding: const EdgeInsets.fromLTRB(13, 9, 13, 9),
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          if (showTail) ...[
+                            Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                if (!outsideOfficialAvatar) ...[
+                                  InkWell(
+                                    onTap: onOpenProfile,
+                                    customBorder: const CircleBorder(),
+                                    child: _PeerAvatar(
+                                      peer: sender,
+                                      radius: 11,
+                                    ),
+                                  ),
+                                  const SizedBox(width: 6),
+                                ],
+                                ConstrainedBox(
+                                  constraints: BoxConstraints(
+                                    maxWidth: maxWidth - 64,
+                                  ),
+                                  child: InkWell(
+                                    onTap: onOpenProfile,
+                                    child: _VerifiedName(
+                                      name: outsideOfficialAvatar
+                                          ? 'Campy Official'
+                                          : sender?.name ??
+                                                (own ? 'You' : 'Campus member'),
+                                      verified: outsideOfficialAvatar
+                                          ? true
+                                          : sender?.verified ?? false,
+                                      style: theme.textTheme.labelMedium
+                                          ?.copyWith(
+                                            fontWeight: FontWeight.w900,
+                                          ),
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                            const SizedBox(height: 5),
+                          ],
+                          if (imagePath != null) ...[
+                            ClipRRect(
+                              borderRadius: BorderRadius.circular(10),
+                              child: Stack(
+                                children: [
+                                  _ChatMessageImage(
+                                    client: client,
+                                    bucket: imageBucket,
+                                    path: imagePath!,
+                                    cachedUrl: cachedImageUrl,
+                                    width: 190,
+                                  ),
+                                  if (onSaveImage != null)
+                                    Positioned(
+                                      right: 6,
+                                      bottom: 6,
+                                      child: Material(
+                                        color: Colors.black54,
+                                        shape: const CircleBorder(),
+                                        child: IconButton(
+                                          tooltip: 'Save image to device',
+                                          visualDensity: VisualDensity.compact,
+                                          constraints:
+                                              const BoxConstraints.tightFor(
+                                                width: 36,
+                                                height: 36,
+                                              ),
+                                          padding: EdgeInsets.zero,
+                                          onPressed: onSaveImage,
+                                          icon: const Icon(
+                                            Icons.download_rounded,
+                                            color: Colors.white,
+                                            size: 19,
+                                          ),
+                                        ),
+                                      ),
+                                    ),
+                                ],
                               ),
                             ),
-                          ),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 5),
-                  ],
-                  if (imagePath != null) ...[
-                    ClipRRect(
-                      borderRadius: BorderRadius.circular(10),
-                      child: Stack(
-                        children: [
-                          _ChatMessageImage(
-                            client: client,
-                            bucket: imageBucket,
-                            path: imagePath!,
-                            cachedUrl: cachedImageUrl,
-                            width: 190,
-                          ),
-                          if (onSaveImage != null)
-                            Positioned(
-                              right: 6,
-                              bottom: 6,
-                              child: Material(
-                                color: Colors.black54,
-                                shape: const CircleBorder(),
-                                child: IconButton(
-                                  tooltip: 'Save image to device',
-                                  visualDensity: VisualDensity.compact,
-                                  constraints: const BoxConstraints.tightFor(
-                                    width: 36,
-                                    height: 36,
-                                  ),
-                                  padding: EdgeInsets.zero,
-                                  onPressed: onSaveImage,
+                            if (hasText) const SizedBox(height: 6),
+                          ],
+                          if (kind == 'order_request' && !own) ...[
+                            Text(
+                              '${sender?.name ?? 'Buyer'} wants to buy this product',
+                              style: theme.textTheme.bodyMedium?.copyWith(
+                                color: textColor,
+                                fontWeight: FontWeight.w800,
+                              ),
+                            ),
+                            if (hasText) const SizedBox(height: 4),
+                          ],
+                          if (kind == 'gig_application' && !own)
+                            Padding(
+                              padding: const EdgeInsets.only(bottom: 6),
+                              child: Text(
+                                'Gig application',
+                                style: theme.textTheme.labelLarge?.copyWith(
+                                  color: _teal,
+                                  fontWeight: FontWeight.w900,
+                                ),
+                              ),
+                            ),
+                          if (hasText)
+                            _ExpandableChatText(
+                              text: text,
+                              style: theme.textTheme.bodyLarge?.copyWith(
+                                color: textColor,
+                                fontStyle: deleted ? FontStyle.italic : null,
+                              ),
+                              onOpenLink: (url) =>
+                                  unawaited(_openExternalLink(context, url)),
+                              onOpenMention: onOpenUsername,
+                            ),
+                          if (isMentioned)
+                            Align(
+                              alignment: Alignment.centerRight,
+                              child: IconButton(
+                                tooltip: 'Jump to your mention',
+                                visualDensity: VisualDensity.compact,
+                                constraints: const BoxConstraints(
+                                  minWidth: 30,
+                                  minHeight: 30,
+                                ),
+                                padding: EdgeInsets.zero,
+                                iconSize: 17,
+                                onPressed: onMentionJump,
+                                icon: Icon(
+                                  Icons.alternate_email_rounded,
+                                  color: scheme.primary,
+                                ),
+                              ),
+                            ),
+                          if (kind == 'order_request' &&
+                              !own &&
+                              dealId != null) ...[
+                            const SizedBox(height: 10),
+                            Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                FilledButton.tonalIcon(
+                                  onPressed: () =>
+                                      onRespond?.call(dealId!, true),
                                   icon: const Icon(
-                                    Icons.download_rounded,
-                                    color: Colors.white,
-                                    size: 19,
+                                    Icons.check_rounded,
+                                    size: 18,
                                   ),
+                                  label: const Text('Accept'),
+                                ),
+                                const SizedBox(width: 6),
+                                OutlinedButton(
+                                  onPressed: () =>
+                                      onRespond?.call(dealId!, false),
+                                  child: const Text('Decline'),
+                                ),
+                              ],
+                            ),
+                          ],
+                          if (kind == 'gig_application' &&
+                              !own &&
+                              gigApplicationId != null) ...[
+                            const SizedBox(height: 10),
+                            Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                FilledButton.tonalIcon(
+                                  onPressed: reviewingApplication
+                                      ? null
+                                      : () => onReviewGigApplication?.call(
+                                          gigApplicationId!,
+                                          true,
+                                        ),
+                                  icon: const Icon(
+                                    Icons.check_rounded,
+                                    size: 18,
+                                  ),
+                                  label: const Text('Approve'),
+                                ),
+                                const SizedBox(width: 6),
+                                OutlinedButton(
+                                  onPressed: reviewingApplication
+                                      ? null
+                                      : () => onReviewGigApplication?.call(
+                                          gigApplicationId!,
+                                          false,
+                                        ),
+                                  child: const Text('Reject'),
+                                ),
+                              ],
+                            ),
+                          ],
+                          if (kind == 'gig_selected' &&
+                              actionConversationId != null) ...[
+                            const SizedBox(height: 8),
+                            FilledButton.tonalIcon(
+                              onPressed: () => onOpenActionConversation?.call(
+                                actionConversationId!,
+                              ),
+                              icon: const Icon(
+                                Icons.chat_bubble_outline_rounded,
+                              ),
+                              label: const Text('Message advertiser'),
+                            ),
+                          ],
+                          if (timeLabel != null || showStatus)
+                            Align(
+                              alignment: own
+                                  ? Alignment.centerRight
+                                  : Alignment.centerLeft,
+                              child: Padding(
+                                padding: const EdgeInsets.only(top: 2),
+                                child: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    if (timeLabel != null)
+                                      Text(
+                                        timeLabel,
+                                        style: theme.textTheme.labelSmall
+                                            ?.copyWith(
+                                              color: scheme.onSurfaceVariant,
+                                            ),
+                                      ),
+                                    if (showStatus) ...[
+                                      const SizedBox(width: 4),
+                                      Icon(
+                                        pending
+                                            ? Icons.schedule_rounded
+                                            : read
+                                            ? Icons.done_all_rounded
+                                            : delivered
+                                            ? Icons.done_all_rounded
+                                            : Icons.check_rounded,
+                                        size: 16,
+                                        color: pending
+                                            ? _orange
+                                            : read
+                                            ? const Color(0xFF229A55)
+                                            : scheme.onSurfaceVariant,
+                                      ),
+                                    ],
+                                  ],
                                 ),
                               ),
                             ),
                         ],
                       ),
                     ),
-                    if (hasText) const SizedBox(height: 6),
-                  ],
-                  if (kind == 'order_request' && !own) ...[
-                    Text(
-                      '${sender?.name ?? 'Buyer'} wants to buy this product',
-                      style: theme.textTheme.bodyMedium?.copyWith(
-                        color: textColor,
-                        fontWeight: FontWeight.w800,
-                      ),
-                    ),
-                    if (hasText) const SizedBox(height: 4),
-                  ],
-                  if (kind == 'gig_application' && !own)
-                    Padding(
-                      padding: const EdgeInsets.only(bottom: 6),
-                      child: Text(
-                        'Gig application',
-                        style: theme.textTheme.labelLarge?.copyWith(
-                          color: _teal,
-                          fontWeight: FontWeight.w900,
-                        ),
-                      ),
-                    ),
-                  if (hasText)
-                    _ExpandableChatText(
-                      text: text,
-                      style: theme.textTheme.bodyLarge?.copyWith(
-                        color: textColor,
-                        fontStyle: deleted ? FontStyle.italic : null,
-                      ),
-                      onOpenLink: (url) =>
-                          unawaited(_openExternalLink(context, url)),
-                      onOpenMention: onOpenUsername,
-                    ),
-                  if (isMentioned)
-                    Align(
-                      alignment: Alignment.centerRight,
-                      child: IconButton(
-                        tooltip: 'Jump to your mention',
-                        visualDensity: VisualDensity.compact,
-                        constraints: const BoxConstraints(
-                          minWidth: 30,
-                          minHeight: 30,
-                        ),
-                        padding: EdgeInsets.zero,
-                        iconSize: 17,
-                        onPressed: onMentionJump,
-                        icon: Icon(
-                          Icons.alternate_email_rounded,
-                          color: scheme.primary,
-                        ),
-                      ),
-                    ),
-                  if (kind == 'order_request' && !own && dealId != null) ...[
-                    const SizedBox(height: 10),
-                    Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        FilledButton.tonalIcon(
-                          onPressed: () => onRespond?.call(dealId!, true),
-                          icon: const Icon(Icons.check_rounded, size: 18),
-                          label: const Text('Accept'),
-                        ),
-                        const SizedBox(width: 6),
-                        OutlinedButton(
-                          onPressed: () => onRespond?.call(dealId!, false),
-                          child: const Text('Decline'),
-                        ),
-                      ],
-                    ),
-                  ],
-                  if (kind == 'gig_application' &&
-                      !own &&
-                      gigApplicationId != null) ...[
-                    const SizedBox(height: 10),
-                    Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        FilledButton.tonalIcon(
-                          onPressed: reviewingApplication
-                              ? null
-                              : () => onReviewGigApplication?.call(
-                                  gigApplicationId!,
-                                  true,
-                                ),
-                          icon: const Icon(Icons.check_rounded, size: 18),
-                          label: const Text('Approve'),
-                        ),
-                        const SizedBox(width: 6),
-                        OutlinedButton(
-                          onPressed: reviewingApplication
-                              ? null
-                              : () => onReviewGigApplication?.call(
-                                  gigApplicationId!,
-                                  false,
-                                ),
-                          child: const Text('Reject'),
-                        ),
-                      ],
-                    ),
-                  ],
-                  if (kind == 'gig_selected' &&
-                      actionConversationId != null) ...[
-                    const SizedBox(height: 8),
-                    FilledButton.tonalIcon(
-                      onPressed: () =>
-                          onOpenActionConversation?.call(actionConversationId!),
-                      icon: const Icon(Icons.chat_bubble_outline_rounded),
-                      label: const Text('Message advertiser'),
-                    ),
-                  ],
-                  if (timeLabel != null || showStatus)
-                    Align(
-                      alignment: own
-                          ? Alignment.centerRight
-                          : Alignment.centerLeft,
-                      child: Padding(
-                        padding: const EdgeInsets.only(top: 2),
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            if (timeLabel != null)
-                              Text(
-                                timeLabel,
-                                style: theme.textTheme.labelSmall?.copyWith(
-                                  color: scheme.onSurfaceVariant,
-                                ),
-                              ),
-                            if (showStatus) ...[
-                              const SizedBox(width: 4),
-                              Icon(
-                                pending
-                                    ? Icons.schedule_rounded
-                                    : read
-                                    ? Icons.done_all_rounded
-                                    : delivered
-                                    ? Icons.done_all_rounded
-                                    : Icons.check_rounded,
-                                size: 16,
-                                color: pending
-                                    ? _orange
-                                    : read
-                                    ? const Color(0xFF229A55)
-                                    : scheme.onSurfaceVariant,
-                              ),
-                            ],
-                          ],
-                        ),
-                      ),
-                    ),
-                ],
+                  ),
+                  ),
+                ),
               ),
-            ),
+            ],
           ),
         ),
       ),
@@ -13269,7 +13385,7 @@ class _ChatBubble extends StatelessWidget {
   }
 }
 
-const double _chatCollapsedMessageHeight = 7 * 96 / 2.54;
+const double _chatCollapsedMessageHeight = 6 * 28.0;
 
 class _ExpandableChatText extends StatefulWidget {
   const _ExpandableChatText({
@@ -13305,6 +13421,7 @@ class _ExpandableChatTextState extends State<_ExpandableChatText> {
         style: widget.style,
         onOpenLink: widget.onOpenLink,
         onOpenMention: widget.onOpenMention,
+        textWidthBasis: TextWidthBasis.longestLine,
       );
       if (!overflows || _expanded) return message;
       return Column(
@@ -13314,8 +13431,11 @@ class _ExpandableChatTextState extends State<_ExpandableChatText> {
           ClipRect(
             child: SizedBox(
               height: _chatCollapsedMessageHeight,
-              width: double.infinity,
-              child: Align(alignment: Alignment.topLeft, child: message),
+              child: Align(
+                alignment: Alignment.topLeft,
+                widthFactor: 1,
+                child: message,
+              ),
             ),
           ),
           GestureDetector(
@@ -13323,7 +13443,7 @@ class _ExpandableChatTextState extends State<_ExpandableChatText> {
             child: const Padding(
               padding: EdgeInsets.only(top: 4),
               child: Text(
-                'Read more',
+                'view more',
                 style: TextStyle(
                   color: Color(0xFF2E8E86),
                   fontWeight: FontWeight.w800,
@@ -13713,6 +13833,35 @@ class _LoadingBadge extends StatelessWidget {
           size: size * 0.7,
           color: Theme.of(context).colorScheme.onSurfaceVariant,
         ),
+      ),
+    ),
+  );
+}
+
+/// Pulsing brand silhouette shown when the phone has no internet connection
+/// and a screen needs live data. Replaces error spam with a calm placeholder.
+class _OfflineSilhouette extends StatelessWidget {
+  const _OfflineSilhouette({this.message = noInternetMessage});
+
+  final String message;
+
+  @override
+  Widget build(BuildContext context) => Center(
+    child: Padding(
+      padding: const EdgeInsets.all(28),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          _LoadingBadge(size: 72),
+          const SizedBox(height: 14),
+          Text(
+            message,
+            textAlign: TextAlign.center,
+            style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+              color: Theme.of(context).colorScheme.onSurfaceVariant,
+            ),
+          ),
+        ],
       ),
     ),
   );

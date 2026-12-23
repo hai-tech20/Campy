@@ -651,7 +651,7 @@ class _MomoMovementPageState extends State<_MomoMovementPage> {
       var checkFailed = false;
       try {
         await widget.client.functions.invoke(
-          'nylonpay-gateway',
+          'obpay-gateway',
           body: {'action': 'status', 'externalReference': reference},
         );
       } on FunctionException {

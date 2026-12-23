@@ -98,6 +98,23 @@ Future<AppUpdateInfo?> checkForAppUpdate() async {
   );
 }
 
+/// True when Android already allows Campy to install the downloaded APK.
+Future<bool> canInstallAppUpdate() async {
+  return await _nativeUpdateChannel.invokeMethod<bool>(
+        'canInstallApkUpdates',
+      ) ??
+      false;
+}
+
+/// Opens Android's install-unknown-apps setting. Returns true when permission
+/// was already granted.
+Future<bool> requestInstallAppUpdatePermission() async {
+  return await _nativeUpdateChannel.invokeMethod<bool>(
+        'requestInstallApkPermission',
+      ) ??
+      false;
+}
+
 Future<int> startAppUpdateDownload([
   String downloadUrl = release_config.apkDownloadUrl,
 ]) async {

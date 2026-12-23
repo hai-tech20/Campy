@@ -44,7 +44,7 @@ const List<_LegalSection> _termsSections = [
   _LegalSection('5. Transactions between members', [
     'Campy connects buyers and sellers but is not a party to the underlying sale and does '
         'not guarantee an item’s quality, safety or delivery. Campy wallet deposits and '
-        'mobile-money payments are processed through Nylon Pay. All prices are shown in '
+        'mobile-money payments are processed through ObPay. All prices are shown in '
         'Ugandan shillings (UGX).',
     'Campy charges a 3.5% service fee, added on top of the requested amount, when a member '
         'sends wallet funds to another member or withdraws wallet funds to mobile money. '

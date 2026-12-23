@@ -569,7 +569,7 @@ class VendorService {
       throw const FormatException('Could not prepare the platform payout.');
     }
     final response = await client.functions.invoke(
-      'nylonpay-gateway',
+      'obpay-gateway',
       body: {
         'action': 'admin_payout',
         'operationId': payoutId,
@@ -588,7 +588,7 @@ class VendorService {
 
   Future<String?> checkPlatformPayoutStatus(String reference) async {
     final response = await client.functions.invoke(
-      'nylonpay-gateway',
+      'obpay-gateway',
       body: {'action': 'status', 'externalReference': reference},
     );
     return _platformProviderStatus(response.data);

@@ -468,15 +468,134 @@ abstract class PaymentGateway {
 }
 
 /// Placeholder gateway used only when no real provider is configured.
+/// Never reports a fake success: charging must go through ObPay.
 class PlaceholderPaymentGateway implements PaymentGateway {
   const PlaceholderPaymentGateway();
 
   @override
   Future<PaymentResult> charge(PaymentRequest request) async {
-    await Future<void>.delayed(const Duration(milliseconds: 600));
-    final ref =
-        'SIM-${request.reference}-${DateTime.now().millisecondsSinceEpoch}';
-    return PaymentResult(success: true, providerReference: ref);
+    return const PaymentResult(
+      success: false,
+      message:
+          'Mobile money payments are not configured yet. Please try again later.',
+    );
+  }
+}
+
+/// Server-backed ObPay gateway. Credentials stay in Supabase Edge secrets.
+class ObPayGateway implements PaymentGateway {
+  const ObPayGateway(this.client);
+
+  final SupabaseClient client;
+
+  @override
+  Future<PaymentResult> charge(PaymentRequest request) async {
+    final isWithdrawal = request.description.toLowerCase().contains('withdraw');
+    final isWalletDeposit = request.operationId != null && !isWithdrawal;
+    final isTrackedWalletPayment = isWithdrawal || isWalletDeposit;
+    try {
+      final response = await client.functions.invoke(
+        'obpay-gateway',
+        body: {
+          'action': isWithdrawal
+              ? 'withdraw'
+              : isWalletDeposit
+              ? 'wallet_deposit'
+              : 'deposit',
+          if (request.operationId != null) 'operationId': request.operationId,
+          'externalReference': request.reference,
+          'amount': request.amountUgx,
+          'msisdn': request.phone,
+          'name': request.name,
+          'reason': request.description,
+        },
+      );
+      final payload = response.data;
+      if (payload is! Map) {
+        return PaymentResult(
+          success: false,
+          pending: isTrackedWalletPayment,
+          providerReference: request.reference,
+          message: isTrackedWalletPayment
+              ? 'We could not confirm your payment. Check its status before trying again.'
+              : 'ObPay returned no response.',
+        );
+      }
+      final result = payload['result'];
+      if (result is! Map) {
+        return const PaymentResult(
+          success: false,
+          pending: true,
+          message:
+              'We could not confirm the payment status. Check again before retrying.',
+        );
+      }
+      final data = result['data'];
+      final reference = data is Map ? data['reference']?.toString() : null;
+      final status = data is Map ? data['transactionStatus']?.toString() : null;
+      final message = data is Map ? data['failureReason']?.toString() : null;
+      final promptSent = data is Map && data['promptSent'] == true;
+      final checkoutUrl = data is Map ? data['checkoutUrl']?.toString() : null;
+      if (status == 'SUCCEEDED') {
+        return PaymentResult(success: true, providerReference: reference);
+      }
+      if (status == 'PENDING') {
+        final hint = promptSent
+            ? 'Approve the payment on your phone. '
+            : (checkoutUrl != null && checkoutUrl.startsWith('https://'))
+            ? 'Complete the payment in the secure checkout. '
+            : '';
+        return PaymentResult(
+          success: false,
+          pending: true,
+          providerReference: request.reference,
+          message: '$hint${message ?? ''}'.trim().isEmpty
+              ? (isTrackedWalletPayment
+                    ? 'Your wallet payment is processing. Check its status before retrying.'
+                    : 'Your payment is processing. Do not retry it yet.')
+              : '$hint${message ?? ''}'.trim(),
+        );
+      }
+      return PaymentResult(
+        success: false,
+        message:
+            message ??
+            'ObPay could not complete the payment. Check the details and try again.',
+      );
+    } on FunctionException catch (error) {
+      final unconfirmed =
+          isTrackedWalletPayment ||
+          error.status >= 500 ||
+          isNetworkError(error);
+      return PaymentResult(
+        success: false,
+        pending: unconfirmed,
+        providerReference: unconfirmed ? request.reference : null,
+        message: isTrackedWalletPayment
+            ? 'We could not confirm your payment. Check its status before trying again.'
+            : unconfirmed
+            ? 'We could not confirm payment ${request.reference}. Do not retry until its status is verified.'
+            : isNetworkError(error)
+            ? noInternetMessage
+            : 'The payment service is temporarily unavailable. Please try again.',
+      );
+    } catch (error) {
+      final unconfirmed = isTrackedWalletPayment || isNetworkError(error);
+      return PaymentResult(
+        success: false,
+        pending: unconfirmed,
+        providerReference: unconfirmed ? request.reference : null,
+        message: isTrackedWalletPayment
+            ? 'We could not confirm your payment. Check its status before trying again.'
+            : unconfirmed
+            ? 'We could not confirm payment ${request.reference}. Do not retry until its status is verified.'
+            : userFacingError(
+                error,
+                fallback:
+                    'Could not connect to the payment service. Please try again.',
+              ),
+      );
+    }
   }
 }
 

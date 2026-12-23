@@ -28,6 +28,12 @@ class MainActivity : FlutterActivity() {
                         }
                         result.success(null)
                     }
+                    "canInstallApkUpdates" -> runNative(result, "install_permission_check_failed") {
+                        canInstallApkUpdates()
+                    }
+                    "requestInstallApkPermission" -> runNative(result, "install_permission_request_failed") {
+                        requestInstallApkPermission()
+                    }
                     "startApkDownload" -> runNative(result, "download_failed") {
                         val url = call.argument<String>("url")
                             ?: throw IllegalArgumentException("Missing download URL")
@@ -54,6 +60,24 @@ class MainActivity : FlutterActivity() {
                     else -> result.notImplemented()
                 }
             }
+    }
+
+    private fun canInstallApkUpdates(): Boolean {
+        return Build.VERSION.SDK_INT < Build.VERSION_CODES.O ||
+            packageManager.canRequestPackageInstalls()
+    }
+
+    /// Sends the user to Android's "Install unknown apps" screen before any
+    /// APK download starts, so the update never stalls waiting for permission.
+    private fun requestInstallApkPermission(): Boolean {
+        if (canInstallApkUpdates()) return true
+        startActivity(
+            Intent(
+                Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                Uri.parse("package:$packageName")
+            ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        )
+        return false
     }
 
     private fun startApkDownload(url: String): Long {

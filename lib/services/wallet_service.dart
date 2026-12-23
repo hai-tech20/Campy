@@ -169,7 +169,7 @@ class WalletService {
     return [for (final row in rows) WalletTransaction.fromRow(row)];
   }
 
-  /// Asks Nylon Pay for the latest status of each reserved wallet payment.
+  /// Asks ObPay for the latest status of each reserved wallet payment.
   Future<void> reconcilePendingPayments() async {
     for (final rpc in [
       'wallet_pending_withdrawals',
@@ -186,7 +186,7 @@ class WalletService {
         }
         try {
           await client.functions.invoke(
-            'nylonpay-gateway',
+            'obpay-gateway',
             body: {
               'action': 'status',
               'externalReference': item['external_reference'],
@@ -323,7 +323,7 @@ class WalletService {
     if (!payment.success) {
       throw PaymentDeclinedException(
         payment.message ??
-            'Nylon Pay could not complete the withdrawal. Please try again.',
+            'ObPay could not complete the withdrawal. Please try again.',
       );
     }
     return (request['balance_ugx'] as num).round();

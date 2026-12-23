@@ -30,14 +30,18 @@ workflows:
       # because the APK's SHA-256 fingerprint must match assetlinks.json.
       android_signing:
         - campy_keystore
-      # Create this group in Codemagic with three SECURE variables:
-      #   SUPABASE_PUBLISHABLE_KEY  - the key from your local dart_defines.json
+      # Create this group in Codemagic with these four SECURE variables:
+      #   SUPABASE_PUBLISHABLE_KEY  - the public Supabase anon/publishable key
+      #                               (same as local dart_defines.json / .env)
       #   GITHUB_TOKEN              - a GitHub PAT with "repo" scope
       #   GOOGLE_SERVICES_JSON      - the full contents of android/app/
       #                               google-services.json (kept out of the repo
       #                               so the Firebase keys are never exposed)
       #   UPDATE_BROADCAST_SECRET   - shared with the Supabase push-notify
       #                               Edge Function for closed-app update alerts
+      # Payment secrets (OBPAY_SECRET_KEY / OBPAY_WEBHOOK_SECRET) and push
+      # server secrets (FCM_SERVICE_ACCOUNT / PUSH_WEBHOOK_SECRET) belong ONLY
+      # in Supabase Edge Function secrets, never in the APK or Codemagic.
       groups:
         - campy_secrets
     scripts:

@@ -686,7 +686,7 @@ class _BusinessHubState extends State<BusinessHub> {
         );
       } else {
         final response = await widget.client.functions.invoke(
-          'nylonpay-gateway',
+          'obpay-gateway',
           body: {
             'action': 'advertise',
             'listingId': product.id,
