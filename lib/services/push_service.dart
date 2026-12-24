@@ -129,13 +129,19 @@ class CampyPush {
       await _createAndroidChannel(plugin);
 
       final messaging = FirebaseMessaging.instance;
-      final permission = await messaging.requestPermission(
-        alert: true,
-        badge: true,
-        sound: true,
-      );
-      if (permission.authorizationStatus == AuthorizationStatus.denied) {
-        debugPrint('Campy push notifications are disabled by device settings.');
+      _available = true;
+
+      try {
+        final permission = await messaging.requestPermission(
+          alert: true,
+          badge: true,
+          sound: true,
+        );
+        if (permission.authorizationStatus == AuthorizationStatus.denied) {
+          debugPrint('Campy push notifications are disabled by device settings.');
+        }
+      } catch (error) {
+        debugPrint('Campy push permission request failed: $error');
       }
 
       FirebaseMessaging.onBackgroundMessage(campyPushBackgroundHandler);
@@ -150,16 +156,27 @@ class CampyPush {
           debugPrint('FCM registration listener failed: $error');
         },
       );
-      await messaging.register();
+      try {
+        await messaging.register();
+      } catch (error) {
+        debugPrint('Campy FCM registration failed: $error');
+      }
       // APK release alerts only apply to Android installs.
       if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android) {
-        await messaging.subscribeToTopic('campy_updates');
+        try {
+          await messaging.subscribeToTopic('campy_updates');
+        } catch (error) {
+          debugPrint('Campy FCM topic subscription failed: $error');
+        }
       }
 
-      final initial = await messaging.getInitialMessage();
-      if (initial != null) _emitPathFromMessage(initial);
+      try {
+        final initial = await messaging.getInitialMessage();
+        if (initial != null) _emitPathFromMessage(initial);
+      } catch (error) {
+        debugPrint('Campy FCM initial message lookup failed: $error');
+      }
 
-      _available = true;
       final userId = Supabase.instance.client.auth.currentUser?.id;
       if (userId != null) unawaited(syncToken(userId));
     } catch (error) {

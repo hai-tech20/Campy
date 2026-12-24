@@ -563,6 +563,20 @@ class ObPayGateway implements PaymentGateway {
             'ObPay could not complete the payment. Check the details and try again.',
       );
     } on FunctionException catch (error) {
+      final details = error.details;
+      final serverMessage = details is Map && details['error'] is String
+          ? (details['error'] as String).trim()
+          : null;
+      final notSubmitted = details is Map && details['submitted'] == false;
+      if (notSubmitted) {
+        return PaymentResult(
+          success: false,
+          pending: false,
+          message: (serverMessage != null && serverMessage.isNotEmpty)
+              ? serverMessage
+              : 'Could not start the payment. Please try again.',
+        );
+      }
       final unconfirmed =
           isTrackedWalletPayment ||
           error.status >= 500 ||
@@ -571,7 +585,9 @@ class ObPayGateway implements PaymentGateway {
         success: false,
         pending: unconfirmed,
         providerReference: unconfirmed ? request.reference : null,
-        message: isTrackedWalletPayment
+        message: (serverMessage != null && serverMessage.isNotEmpty)
+            ? serverMessage
+            : isTrackedWalletPayment
             ? 'We could not confirm your payment. Check its status before trying again.'
             : unconfirmed
             ? 'We could not confirm payment ${request.reference}. Do not retry until its status is verified.'
@@ -669,6 +685,20 @@ class NylonPayGateway implements PaymentGateway {
             'Nylon Pay could not complete the payment. Check the details and try again.',
       );
     } on FunctionException catch (error) {
+      final details = error.details;
+      final serverMessage = details is Map && details['error'] is String
+          ? (details['error'] as String).trim()
+          : null;
+      final notSubmitted = details is Map && details['submitted'] == false;
+      if (notSubmitted) {
+        return PaymentResult(
+          success: false,
+          pending: false,
+          message: (serverMessage != null && serverMessage.isNotEmpty)
+              ? serverMessage
+              : 'Could not start the payment. Please try again.',
+        );
+      }
       final unconfirmed =
           isTrackedWalletPayment ||
           error.status >= 500 ||
@@ -677,7 +707,9 @@ class NylonPayGateway implements PaymentGateway {
         success: false,
         pending: unconfirmed,
         providerReference: unconfirmed ? request.reference : null,
-        message: isTrackedWalletPayment
+        message: (serverMessage != null && serverMessage.isNotEmpty)
+            ? serverMessage
+            : isTrackedWalletPayment
             ? 'We could not confirm your payment. Check its status before trying again.'
             : unconfirmed
             ? 'We could not confirm payment ${request.reference}. Do not retry until its status is verified.'
