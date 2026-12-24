@@ -12,6 +12,66 @@ const OBPAY_BASE_URL = "https://obpay.online/api/public/v1";
 const PROVIDER_TIMEOUT_MS = 25_000;
 const PAYMENT_POLL_TIMEOUT_MS = 70_000;
 const PAYMENT_POLL_INTERVAL_MS = 30_000;
+const MIN_WITHDRAWAL_UGX = 2_000;
+
+/// Computes the ObPay UGX payout fee from GET /payout-methods?currency=UGX.
+/// Includes a safe fallback matching ObPay's documented UGX rule when the
+/// live fee object cannot be read.
+const computeObpayPayoutFee = async (
+  amountUgx: number,
+  secretKey: string,
+): Promise<{
+  minimumUgx: number;
+  providerFeeUgx: number;
+  source: "live" | "fallback";
+}> => {
+  const fallbackFee = Math.max(Math.ceil(amountUgx * 0.045), 1_000);
+  try {
+    const reply = await obpayRequest(
+      "GET",
+      "/payout-methods?currency=UGX",
+      secretKey,
+    );
+    if (!reply.ok || !reply.data) {
+      return {
+        minimumUgx: MIN_WITHDRAWAL_UGX,
+        providerFeeUgx: fallbackFee,
+        source: "fallback",
+      };
+    }
+    const rawMin = Number(reply.data.minimum ?? MIN_WITHDRAWAL_UGX);
+    const minimumUgx = Math.max(
+      MIN_WITHDRAWAL_UGX,
+      Number.isFinite(rawMin) ? Math.ceil(rawMin) : MIN_WITHDRAWAL_UGX,
+    );
+    const feeObj = isRecord(reply.data.fee) ? reply.data.fee : null;
+    if (!feeObj) {
+      return { minimumUgx, providerFeeUgx: fallbackFee, source: "fallback" };
+    }
+    const feeType = String(feeObj.type ?? "percent").toLowerCase();
+    const fixedFee = Number(feeObj.amount ?? feeObj.fixed ?? 0);
+    const percent = Number(feeObj.percent ?? 0);
+    const floor = Number(feeObj.floor ?? 0);
+    let computed = fallbackFee;
+    if (feeType === "fixed" || feeType === "flat") {
+      computed = Number.isFinite(fixedFee) && fixedFee >= 0
+        ? Math.ceil(fixedFee)
+        : fallbackFee;
+    } else if (Number.isFinite(percent) && percent >= 0) {
+      computed = Math.max(
+        Math.ceil((amountUgx * percent) / 100),
+        Number.isFinite(floor) && floor >= 0 ? Math.ceil(floor) : 0,
+      );
+    }
+    return { minimumUgx, providerFeeUgx: computed, source: "live" };
+  } catch {
+    return {
+      minimumUgx: MIN_WITHDRAWAL_UGX,
+      providerFeeUgx: fallbackFee,
+      source: "fallback",
+    };
+  }
+};
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -154,6 +214,7 @@ Deno.serve(async (request) => {
       "advertise",
       "advertise_event",
       "status",
+      "payout_quote",
     ].includes(action)
   ) {
     return preSubmitError("Unknown action", 400);
@@ -173,6 +234,24 @@ Deno.serve(async (request) => {
 
   const reference = String(payload.externalReference ?? "");
   const amount = Number(payload.amount);
+
+  if (action === "payout_quote") {
+    if (!Number.isSafeInteger(amount) || amount <= 0) {
+      return preSubmitError("Enter a valid whole-UGX withdrawal amount", 400);
+    }
+    const quote = await computeObpayPayoutFee(amount, secretKey);
+    const platformFeeUgx = Math.round(amount * 0.035);
+    const totalDebitUgx = amount + quote.providerFeeUgx + platformFeeUgx;
+    return json({
+      amountUgx: amount,
+      minimumUgx: quote.minimumUgx,
+      providerFeeUgx: quote.providerFeeUgx,
+      platformFeeUgx,
+      totalDebitUgx,
+      source: quote.source,
+    });
+  }
+
   // References are either plain 36-char UUIDs (preferred — ObPay caps
   // references at 40 characters and truncates longer values) or legacy
   // prefixed UUIDs if an older migration generated one.
@@ -192,6 +271,7 @@ Deno.serve(async (request) => {
     | null = null;
   let operationId: string | null = null;
   let operationAmount: number | null = null;
+  let reservedProviderFeeUgx = 0;
   let adIntent: AdIntent | null = null;
 
   if (action === "advertise" || action === "advertise_event") {
@@ -230,6 +310,34 @@ Deno.serve(async (request) => {
       includePopup,
       amountUgx,
     };
+  }
+
+  if (action === "withdraw") {
+    const liveQuote = await computeObpayPayoutFee(paymentAmount, secretKey);
+    if (paymentAmount < liveQuote.minimumUgx) {
+      await serviceClient.rpc("wallet_settle_withdrawal", {
+        p_user_id: user.id,
+        p_external_reference: reference,
+        p_status: "FAILED",
+        p_provider_reference: null,
+      });
+      return preSubmitError(
+        `Minimum withdrawal is UGX ${liveQuote.minimumUgx.toLocaleString("en-US")}.`,
+        400,
+      );
+    }
+    if (reservedProviderFeeUgx < liveQuote.providerFeeUgx) {
+      await serviceClient.rpc("wallet_settle_withdrawal", {
+        p_user_id: user.id,
+        p_external_reference: reference,
+        p_status: "FAILED",
+        p_provider_reference: null,
+      });
+      return preSubmitError(
+        `ObPay withdrawal fee is UGX ${liveQuote.providerFeeUgx.toLocaleString("en-US")}. Please review the updated total and try again.`,
+        400,
+      );
+    }
   }
 
   if (
@@ -285,6 +393,9 @@ Deno.serve(async (request) => {
       );
     }
     operationAmount = Number(operation.amount_ugx);
+    reservedProviderFeeUgx = isWithdrawal
+      ? Math.max(0, Number(operation.provider_fee_ugx ?? 0))
+      : 0;
     operationKind = isDeposit
       ? "wallet_deposit"
       : isWithdrawal
@@ -459,6 +570,34 @@ Deno.serve(async (request) => {
             "Could not check the ObPay transaction. Keep this reference and check again.",
         },
         502,
+      );
+    }
+  }
+
+  if (action === "withdraw") {
+    const liveQuote = await computeObpayPayoutFee(paymentAmount, secretKey);
+    if (paymentAmount < liveQuote.minimumUgx) {
+      await serviceClient.rpc("wallet_settle_withdrawal", {
+        p_user_id: user.id,
+        p_external_reference: reference,
+        p_status: "FAILED",
+        p_provider_reference: null,
+      });
+      return preSubmitError(
+        `Minimum withdrawal is UGX ${liveQuote.minimumUgx.toLocaleString("en-US")}.`,
+        400,
+      );
+    }
+    if (reservedProviderFeeUgx < liveQuote.providerFeeUgx) {
+      await serviceClient.rpc("wallet_settle_withdrawal", {
+        p_user_id: user.id,
+        p_external_reference: reference,
+        p_status: "FAILED",
+        p_provider_reference: null,
+      });
+      return preSubmitError(
+        `ObPay withdrawal fee is UGX ${liveQuote.providerFeeUgx.toLocaleString("en-US")}. Please review the updated total and try again.`,
+        400,
       );
     }
   }

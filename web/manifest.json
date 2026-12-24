@@ -1,4 +1,5 @@
 {
+    "id": "/",
     "name": "Campy — Campus Marketplace for University Students",
     "short_name": "Campy",
     "start_url": "/",
@@ -6,7 +7,7 @@
     "display": "standalone",
     "background_color": "#FFFFFF",
     "theme_color": "#F36B21",
-    "description": "Campy is the campus marketplace for university students in Uganda. Buy, sell, rent, post requests and find tutoring within your university.",
+    "description": "Campy is the campus marketplace for university students in Uganda. Buy, sell, rent, post requests, find tutoring, buy event tickets and pay safely within your university.",
     "lang": "en",
     "categories": [
         "shopping",
@@ -15,6 +16,33 @@
     ],
     "orientation": "portrait-primary",
     "prefer_related_applications": false,
+    "shortcuts": [
+        {
+            "name": "Marketplace",
+            "short_name": "Shop",
+            "url": "/marketplace"
+        },
+        {
+            "name": "Wants & Gigs",
+            "short_name": "Wants",
+            "url": "/wants"
+        },
+        {
+            "name": "Events & Tickets",
+            "short_name": "Events",
+            "url": "/events"
+        },
+        {
+            "name": "Wallet",
+            "short_name": "Wallet",
+            "url": "/wallet"
+        },
+        {
+            "name": "Chats",
+            "short_name": "Chats",
+            "url": "/chats"
+        }
+    ],
     "icons": [
         {
             "src": "icons/Icon-192.png",

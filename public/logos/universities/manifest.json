@@ -329,6 +329,19 @@
       "logo_path": "public/logos/universities/muteesa-i-royal-university.png",
       "source": "manual",
       "has_logo": true
+    },
+    {
+      "slug": "isbat-university",
+      "name": "ISBAT University",
+      "abbreviation": "ISBAT",
+      "domain": "isbatuniversity.ac.ug",
+      "city": "Kampala",
+      "district": "Kampala",
+      "latitude": null,
+      "longitude": null,
+      "logo_path": "public/logos/universities/isbat-university.png",
+      "source": "manual",
+      "has_logo": true
     }
   ]
 }

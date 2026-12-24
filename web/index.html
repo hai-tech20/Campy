@@ -12,6 +12,7 @@
 
   <meta charset="UTF-8">
   <meta content="IE=Edge" http-equiv="X-UA-Compatible">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
 
   <title>Campy — Campus Marketplace for University Students</title>
   <meta name="description" content="Campy is the campus marketplace for university students in Uganda. Buy and sell items, rent gear, post requests, find tutoring and connect with verified campus vendors — safely, within your university.">
@@ -95,5 +96,18 @@
     <p>Campy is a campus marketplace for university students in Uganda. Buy and sell items, rent gear, post requests, find tutoring and connect with verified campus vendors. Please enable JavaScript to use the app.</p>
   </noscript>
   <script src="flutter_bootstrap.js" async></script>
+  <script>
+    // Self-updating PWA: whenever a new service worker takes control after a
+    // Vercel deploy, reload once so installed web apps stay current with no
+    // manual update screen.
+    if ('serviceWorker' in navigator) {
+      var campyRefreshing = false;
+      navigator.serviceWorker.addEventListener('controllerchange', function () {
+        if (campyRefreshing) return;
+        campyRefreshing = true;
+        window.location.reload();
+      });
+    }
+  </script>
 </body>
 </html>

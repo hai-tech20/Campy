@@ -532,6 +532,8 @@ class _MomoMovementPageState extends State<_MomoMovementPage> {
   bool _busy = false;
   String? _error;
   String? _pendingReference;
+  WithdrawalQuote? _quote;
+  int? _quotedAmount;
 
   bool get _deposit => widget.kind == _MomoKind.deposit;
 
@@ -542,6 +544,27 @@ class _MomoMovementPageState extends State<_MomoMovementPage> {
     super.dispose();
   }
 
+  Future<void> _refreshQuote() async {
+    if (_deposit) return;
+    final amount = int.tryParse(_amount.text.replaceAll(RegExp(r'\D'), ''));
+    if (amount == null || amount < WalletService.minWithdrawalUgx) {
+      setState(() {
+        _quote = null;
+        _quotedAmount = null;
+      });
+      return;
+    }
+    setState(() {
+      _quote = WithdrawalQuote.fallback(amount);
+      _quotedAmount = amount;
+    });
+    final live = await WalletService(
+      client: widget.client,
+    ).quoteWithdrawal(amount);
+    if (!mounted || _quotedAmount != amount) return;
+    setState(() => _quote = live);
+  }
+
   MomoNetwork get _resolved {
     if (_network != null) return _network!;
     return detectMomoNetwork(_phone.text);
@@ -550,12 +573,12 @@ class _MomoMovementPageState extends State<_MomoMovementPage> {
   Future<void> _submit() async {
     final amount = int.tryParse(_amount.text.replaceAll(RegExp(r'\D'), ''));
     final phone = _phone.text.trim();
-    final minimum = _deposit ? 500 : 5000;
+    final minimum = _deposit ? 500 : WalletService.minWithdrawalUgx;
     if (amount == null || amount < minimum) {
       setState(
         () => _error = _deposit
             ? 'Enter at least UGX 500.'
-            : 'Withdraw at least UGX 5,000.',
+            : 'Withdraw at least UGX 2,000.',
       );
       return;
     }
@@ -583,11 +606,24 @@ class _MomoMovementPageState extends State<_MomoMovementPage> {
           network: momoNetworkLabel(network),
         );
       } else {
+        final quote = await service.quoteWithdrawal(amount);
+        if (!mounted) return;
+        setState(() {
+          _quote = quote;
+          _quotedAmount = amount;
+        });
+        if (amount < quote.minimumUgx) {
+          setState(() {
+            _busy = false;
+            _error = 'Withdraw at least ${formatUgx(quote.minimumUgx)}.';
+          });
+          return;
+        }
         final pin = await promptWalletPin(
           context,
           client: widget.client,
           purpose: 'Withdraw to ${momoNetworkLabel(network)}',
-          amountUgx: amount,
+          amountUgx: quote.totalDebitUgx,
         );
         if (pin == null) {
           if (mounted) setState(() => _busy = false);
@@ -598,6 +634,7 @@ class _MomoMovementPageState extends State<_MomoMovementPage> {
           phone: phone,
           network: momoNetworkLabel(network),
           pin: pin,
+          providerFeeUgx: quote.providerFeeUgx,
         );
       }
       if (mounted) Navigator.of(context).pop(true);
@@ -715,9 +752,11 @@ class _MomoMovementPageState extends State<_MomoMovementPage> {
     final network = _resolved;
     final scheme = Theme.of(context).colorScheme;
     final amount = int.tryParse(_amount.text);
-    final withdrawalFee = !_deposit && amount != null && amount > 0
-        ? WalletService.feeUgx(amount)
-        : 0;
+    final activeQuote = (!_deposit && amount != null && amount > 0)
+        ? (_quote != null && _quotedAmount == amount
+              ? _quote!
+              : WithdrawalQuote.fallback(amount))
+        : null;
     return Scaffold(
       appBar: AppBar(title: Text(_deposit ? 'Deposit' : 'Withdraw')),
       body: ListView(
@@ -725,8 +764,8 @@ class _MomoMovementPageState extends State<_MomoMovementPage> {
         children: [
           Text(
             _deposit
-                ? 'Add money from MTN or Airtel. Confirm the prompt on that phone.'
-                : 'Send money from your Campy wallet to MTN or Airtel.',
+                ? 'Add money from MTN or Airtel. ObPay’s mobile-money fee is deducted from the deposit before it is added to your wallet.'
+                : 'Send money from your Campy wallet to MTN or Airtel (min UGX 2,000). Your balance must cover the amount, ObPay fee, and Campy’s 3.5% fee.',
             style: TextStyle(color: scheme.onSurfaceVariant, height: 1.4),
           ),
           const SizedBox(height: 18),
@@ -734,18 +773,22 @@ class _MomoMovementPageState extends State<_MomoMovementPage> {
             controller: _amount,
             keyboardType: TextInputType.number,
             inputFormatters: [FilteringTextInputFormatter.digitsOnly],
-            onChanged: (_) => setState(() {}),
+            onChanged: (_) {
+              setState(() {});
+              if (!_deposit) _refreshQuote();
+            },
             decoration: const InputDecoration(
               labelText: 'Amount (UGX)',
               prefixIcon: Icon(Icons.payments_outlined),
             ),
           ),
-          if (!_deposit && amount != null && amount > 0) ...[
+          if (activeQuote != null) ...[
             const SizedBox(height: 10),
             _FeeBreakdown(
-              amount: amount,
-              fee: withdrawalFee,
-              total: amount + withdrawalFee,
+              amount: activeQuote.amountUgx,
+              providerFee: activeQuote.providerFeeUgx,
+              fee: activeQuote.platformFeeUgx,
+              total: activeQuote.totalDebitUgx,
             ),
           ],
           const SizedBox(height: 12),
@@ -808,7 +851,9 @@ class _MomoMovementPageState extends State<_MomoMovementPage> {
           ],
           const SizedBox(height: 22),
           FilledButton(
-            onPressed: _busy || _pendingReference != null ? null : _submit,
+            onPressed: _busy || (!_deposit && _pendingReference != null)
+                ? null
+                : _submit,
             style: FilledButton.styleFrom(
               backgroundColor: _orange,
               minimumSize: const Size.fromHeight(50),
@@ -822,7 +867,11 @@ class _MomoMovementPageState extends State<_MomoMovementPage> {
                       color: Colors.white,
                     ),
                   )
-                : Text(_deposit ? 'Deposit' : 'Withdraw'),
+                : Text(
+                    _deposit && _pendingReference != null
+                        ? 'Deposit again'
+                        : (_deposit ? 'Deposit' : 'Withdraw'),
+                  ),
           ),
         ],
       ),
@@ -855,7 +904,7 @@ String _friendlyWalletError(Object error, {required String fallback}) {
     return 'Choose MTN or Airtel.';
   }
   if (message.contains('withdraw between')) {
-    return 'Withdraw between UGX 5,000 and UGX 7,000,000.';
+    return 'Withdraw between UGX 2,000 and UGX 7,000,000.';
   }
   return userFacingError(error, fallback: fallback);
 }
@@ -865,11 +914,13 @@ class _FeeBreakdown extends StatelessWidget {
     required this.amount,
     required this.fee,
     required this.total,
+    this.providerFee,
   });
 
   final int amount;
   final int fee;
   final int total;
+  final int? providerFee;
 
   @override
   Widget build(BuildContext context) {
@@ -884,6 +935,10 @@ class _FeeBreakdown extends StatelessWidget {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Text('Amount: ${formatUgx(amount)}'),
+          if (providerFee != null) ...[
+            const SizedBox(height: 4),
+            Text('ObPay fee: ${formatUgx(providerFee!)}'),
+          ],
           const SizedBox(height: 4),
           Text('Campy fee (3.5%): ${formatUgx(fee)}'),
           const Divider(height: 16),

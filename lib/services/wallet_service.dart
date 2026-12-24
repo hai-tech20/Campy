@@ -130,6 +130,35 @@ class TransferReceipt {
   );
 }
 
+/// Live fee quote for withdrawing money from the Campy wallet via ObPay.
+class WithdrawalQuote {
+  const WithdrawalQuote({
+    required this.amountUgx,
+    required this.minimumUgx,
+    required this.providerFeeUgx,
+    required this.platformFeeUgx,
+    required this.totalDebitUgx,
+  });
+
+  final int amountUgx;
+  final int minimumUgx;
+  final int providerFeeUgx;
+  final int platformFeeUgx;
+  final int totalDebitUgx;
+
+  factory WithdrawalQuote.fallback(int amountUgx) {
+    final platformFee = WalletService.feeUgx(amountUgx);
+    final obpayFee = WalletService.estimatedObpayPayoutFeeUgx(amountUgx);
+    return WithdrawalQuote(
+      amountUgx: amountUgx,
+      minimumUgx: WalletService.minWithdrawalUgx,
+      providerFeeUgx: obpayFee,
+      platformFeeUgx: platformFee,
+      totalDebitUgx: amountUgx + obpayFee + platformFee,
+    );
+  }
+}
+
 /// Read/write path for a member's wallet: balance, ledger, deposits,
 /// withdrawals, transfers, the PIN and the scannable account number.
 class WalletService {
@@ -282,6 +311,7 @@ class WalletService {
     required String phone,
     required String network,
     required String pin,
+    required int providerFeeUgx,
   }) async {
     await client.rpc('wallet_release_unsubmitted_withdrawal');
     final reservation = await client.rpc(
@@ -291,6 +321,7 @@ class WalletService {
         'p_phone': phone,
         'p_network': network,
         'p_pin': pin,
+        'p_provider_fee_ugx': providerFeeUgx,
       },
     );
     if (reservation is! Map) {
@@ -329,7 +360,49 @@ class WalletService {
     return (request['balance_ugx'] as num).round();
   }
 
+  static const int minWithdrawalUgx = 2000;
+
   static int feeUgx(int amountUgx) => (amountUgx * 35 + 500) ~/ 1000;
+
+  /// Local estimate matching ObPay's documented UGX payout fee rule
+  /// (4.5%, floor UGX 1,000). The live quote from `obpay-gateway` overrides it.
+  static int estimatedObpayPayoutFeeUgx(int amountUgx) {
+    final percentFee = (amountUgx * 45 + 999) ~/ 1000;
+    return percentFee < 1000 ? 1000 : percentFee;
+  }
+
+  /// Fetches the live ObPay UGX payout fee so the member sees and covers the
+  /// exact total (`amount + ObPay fee + 3.5% Campy fee`) before confirming.
+  Future<WithdrawalQuote> quoteWithdrawal(int amountUgx) async {
+    try {
+      final response = await client.functions.invoke(
+        'obpay-gateway',
+        body: {'action': 'payout_quote', 'amount': amountUgx},
+      );
+      final data = response.data;
+      if (data is Map) {
+        final providerFee = (data['providerFeeUgx'] as num?)?.round();
+        final platformFee = (data['platformFeeUgx'] as num?)?.round();
+        final minimum = (data['minimumUgx'] as num?)?.round();
+        final total = (data['totalDebitUgx'] as num?)?.round();
+        if (providerFee != null &&
+            platformFee != null &&
+            minimum != null &&
+            total != null) {
+          return WithdrawalQuote(
+            amountUgx: amountUgx,
+            minimumUgx: minimum,
+            providerFeeUgx: providerFee,
+            platformFeeUgx: platformFee,
+            totalDebitUgx: total,
+          );
+        }
+      }
+    } catch (_) {
+      // Fall back to the documented ObPay rule; the server still verifies live.
+    }
+    return WithdrawalQuote.fallback(amountUgx);
+  }
 
   /// Moves money to another Campy account.
   Future<TransferReceipt> transfer({

@@ -42,6 +42,16 @@ export type ObpayTransaction = {
   amount: number;
   currency: "UGX";
   providerReference: string | null;
+  feeAmount: number | null;
+  netAmount: number | null;
+  totalDebit: number | null;
+  feeMode: string | null;
+};
+
+const readNonNegativeNumber = (value: unknown): number | null => {
+  if (value === null || value === undefined || value === "") return null;
+  const parsed = Number(value);
+  return Number.isFinite(parsed) && parsed >= 0 ? parsed : null;
 };
 
 /// Validates one ObPay API transaction or webhook `data` object.
@@ -58,6 +68,10 @@ export const parseObpayTransaction = (
   const amount = Number(value.amount);
   if (!Number.isSafeInteger(amount) || amount <= 0) return null;
   if (String(value.currency ?? "").toUpperCase() !== "UGX") return null;
+  const feeAmount = readNonNegativeNumber(value.fee_amount ?? value.fee);
+  const netAmount = readNonNegativeNumber(value.net_amount);
+  const totalDebit = readNonNegativeNumber(value.total_debit);
+  const feeMode = typeof value.fee_mode === "string" ? value.fee_mode : null;
   return {
     reference,
     type,
@@ -65,6 +79,10 @@ export const parseObpayTransaction = (
     amount,
     currency: "UGX",
     providerReference: typeof value.id === "string" ? value.id : null,
+    feeAmount,
+    netAmount,
+    totalDebit,
+    feeMode,
   };
 };
 
@@ -235,21 +253,64 @@ export const settleObpayTransaction = async (
   let params: Record<string, unknown> = {};
   if (pendingOps[0] === "deposit") {
     settledAmount = Number(deposit!.amount_ugx);
-    rpcName = "wallet_settle_deposit";
-    params = {
-      p_user_id: deposit!.user_id,
-      p_external_reference: reference,
-      p_status: finalStatus,
-      p_provider_reference: verified.providerReference,
-    };
+    if (finalStatus === "SUCCEEDED") {
+      // Never credit gross amount when ObPay takes a collection fee: require
+      // net_amount or fee_amount so the user absorbs 100% of ObPay's fee.
+      const net = verified.netAmount !== null
+        ? verified.netAmount
+        : verified.feeAmount !== null
+        ? verified.amount - verified.feeAmount
+        : null;
+      if (net === null || !Number.isFinite(net) || net < 0 || net > verified.amount) {
+        return {
+          ok: false,
+          error: "Could not confirm ObPay's deposit fee/net amount",
+          status: 502,
+        };
+      }
+      const fee = Math.round((verified.amount - net) * 100) / 100;
+      rpcName = "wallet_settle_deposit";
+      params = {
+        p_user_id: deposit!.user_id,
+        p_external_reference: reference,
+        p_status: finalStatus,
+        p_provider_reference: verified.providerReference,
+        p_net_amount_ugx: Math.round(net * 100) / 100,
+        p_provider_fee_ugx: fee,
+      };
+    } else {
+      rpcName = "wallet_settle_deposit";
+      params = {
+        p_user_id: deposit!.user_id,
+        p_external_reference: reference,
+        p_status: finalStatus,
+        p_provider_reference: verified.providerReference,
+      };
+    }
   } else if (pendingOps[0] === "withdrawal") {
     settledAmount = Number(withdrawal!.amount_ugx);
     rpcName = "wallet_settle_withdrawal";
+    // Compute the actual extra ObPay fee charged on top of the payout amount.
+    // When fee_mode is "amount", ObPay took its fee from the recipient instead
+    // of charging Campy's wallet on top, so extra cost is 0.
+    let actualProviderFee: number | null = null;
+    if (finalStatus === "SUCCEEDED") {
+      if (verified.feeMode === "amount") {
+        actualProviderFee = 0;
+      } else if (verified.totalDebit !== null) {
+        actualProviderFee = Math.max(0, verified.totalDebit - verified.amount);
+      } else if (verified.feeAmount !== null) {
+        actualProviderFee = Math.max(0, verified.feeAmount);
+      }
+    }
     params = {
       p_user_id: withdrawal!.user_id,
       p_external_reference: reference,
       p_status: finalStatus,
       p_provider_reference: verified.providerReference,
+      ...(actualProviderFee !== null
+        ? { p_actual_provider_fee_ugx: actualProviderFee }
+        : {}),
     };
   } else {
     settledAmount = Number(payout!.amount_ugx);

@@ -26,6 +26,7 @@
     {"name":"International University of East Africa","slug":"international-university-of-east-africa","abbreviation":"IUEA","domain":"iuea.ac.ug","city":"Kampala","district":"Kampala"},
     {"name":"SEETA University","slug":"seeta-university","abbreviation":"SU","domain":"su.ac.ug","city":"Mbalala","district":"Mukono","manual_logo":"seeta-university.png"},
     {"name":"Mildmay Institute of Health Sciences","slug":"mildmay-institute-of-health-sciences","abbreviation":"MIHS","city":"Kampala","district":"Kampala","manual_logo":"mildmay-institute-of-health-sciences.png"},
-    {"name":"Muteesa I Royal University","slug":"muteesa-i-royal-university","abbreviation":"MRU","domain":"mru.ac.ug","city":"Kampala & Masaka","manual_logo":"muteesa-i-royal-university.png"}
+    {"name":"Muteesa I Royal University","slug":"muteesa-i-royal-university","abbreviation":"MRU","domain":"mru.ac.ug","city":"Kampala & Masaka","manual_logo":"muteesa-i-royal-university.png"},
+    {"name":"ISBAT University","slug":"isbat-university","abbreviation":"ISBAT","domain":"isbatuniversity.ac.ug","city":"Kampala","district":"Kampala","manual_logo":"isbat-university.png"}
   ]
 }

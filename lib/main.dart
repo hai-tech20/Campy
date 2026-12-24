@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 
 import 'campy_app.dart';
@@ -11,9 +13,10 @@ Future<void> main() async {
   if (client != null) {
     campyPaymentGateway = ObPayGateway(client);
   }
-  // Native push is set up before the first frame so a notification tap that
-  // launches the app is delivered to the shell as soon as it is listening.
-  // Every call is guarded, so a build without Firebase still starts normally.
-  await CampyPush.initialize();
+  // Render the app immediately so offline launches never hang on the splash
+  // screen while Firebase/FCM waits on the network. Push initializes in the
+  // background and buffers any launch notification tap until CampyHome binds
+  // `CampyPush.onOpenPath`.
   runApp(CampyApplication(client: client));
+  unawaited(CampyPush.initialize());
 }

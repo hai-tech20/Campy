@@ -157,21 +157,25 @@ class CampyPush {
         },
       );
       try {
-        await messaging.register();
+        await messaging.register().timeout(const Duration(seconds: 6));
       } catch (error) {
         debugPrint('Campy FCM registration failed: $error');
       }
       // APK release alerts only apply to Android installs.
       if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android) {
         try {
-          await messaging.subscribeToTopic('campy_updates');
+          await messaging
+              .subscribeToTopic('campy_updates')
+              .timeout(const Duration(seconds: 6));
         } catch (error) {
           debugPrint('Campy FCM topic subscription failed: $error');
         }
       }
 
       try {
-        final initial = await messaging.getInitialMessage();
+        final initial = await messaging
+            .getInitialMessage()
+            .timeout(const Duration(seconds: 4));
         if (initial != null) _emitPathFromMessage(initial);
       } catch (error) {
         debugPrint('Campy FCM initial message lookup failed: $error');

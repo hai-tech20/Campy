@@ -25,6 +25,7 @@ import 'pages/events/event_detail_page.dart';
 import 'pages/events/event_form_page.dart';
 import 'pages/events/upcoming_events_page.dart';
 import 'pages/forgot_password_page.dart';
+import 'pages/legal_pages.dart';
 import 'pages/register_page.dart';
 import 'pages/vendor/business_hub_page.dart';
 import 'pages/vendor/store_page.dart';
@@ -842,7 +843,7 @@ class _CampyHomeState extends State<CampyHome> with WidgetsBindingObserver {
     _setOnlinePresence(userId);
     if (userId != null) unawaited(_loadCachedChatThreads(userId));
     if (userId != null) unawaited(_refreshEventShortcutVisibility(userId));
-    if (userId == null) unawaited(ChatOfflineCache.clearAll());
+    if (client != null && userId == null) unawaited(ChatOfflineCache.clearAll());
     unawaited(OfflineCache.removeWithPrefix('chat_threads'));
     unawaited(OfflineCache.removeWithPrefix('chat_messages'));
     unawaited(OfflineCache.removeWithPrefix('pending_messages'));
@@ -1081,8 +1082,45 @@ class _CampyHomeState extends State<CampyHome> with WidgetsBindingObserver {
   /// Parses an incoming URI into the pending destination the shell can open.
   void _handleIncomingUri(Uri uri) {
     final segments = uri.pathSegments;
-    if (segments.length == 1 && segments.first.toLowerCase() == 'tickets') {
-      _openUpcomingEvents();
+    if (segments.length == 1) {
+      final page = segments.first.toLowerCase();
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        switch (page) {
+          case 'marketplace':
+          case 'home':
+          case 'shop':
+            setState(() => _selectedTab = 0);
+          case 'wants':
+          case 'gigs':
+            setState(() => _selectedTab = 1);
+          case 'sell':
+            setState(() => _selectedTab = 2);
+          case 'chats':
+            setState(() => _selectedTab = 3);
+          case 'account':
+            setState(() => _selectedTab = 4);
+          case 'events':
+          case 'tickets':
+            _openUpcomingEvents();
+          case 'wallet':
+            _openWallet();
+          case 'download':
+            unawaited(maybePromptAppInstall(context, force: true));
+          case 'privacy':
+            Navigator.of(context).push(
+              MaterialPageRoute<void>(
+                builder: (_) => const PrivacyPolicyPage(),
+              ),
+            );
+          case 'terms':
+            Navigator.of(context).push(
+              MaterialPageRoute<void>(
+                builder: (_) => const TermsOfServicePage(),
+              ),
+            );
+        }
+      });
       return;
     }
     if (segments.length >= 2) {
@@ -1911,6 +1949,11 @@ class _CampyHomeState extends State<CampyHome> with WidgetsBindingObserver {
   }
 
   void _addToCart(_Listing listing, int quantity) {
+    final currentUserId = widget.client?.auth.currentUser?.id;
+    if (currentUserId != null && listing.sellerId == currentUserId) {
+      _showMessage('This is your product.', isError: true);
+      return;
+    }
     setState(() {
       final existing = _cart[listing.id];
       if (existing == null) {
@@ -1973,6 +2016,16 @@ class _CampyHomeState extends State<CampyHome> with WidgetsBindingObserver {
     }
     final items = _cart.values.toList();
     if (items.isEmpty) return;
+    final currentUserId = client.auth.currentUser!.id;
+    if (items.any((item) => item.listing.sellerId == currentUserId)) {
+      _showMessage(
+        items.length == 1
+            ? 'This is your product.'
+            : 'Remove your own product from the cart before paying.',
+        isError: true,
+      );
+      return;
+    }
     final paid = items.where((item) => item.subtotalUgx > 0).toList();
     final free = items.where((item) => item.subtotalUgx <= 0).toList();
     final total = paid.fold<int>(0, (sum, item) => sum + item.subtotalUgx);
@@ -3398,6 +3451,10 @@ class _CampyHomeState extends State<CampyHome> with WidgetsBindingObserver {
       // Guests can browse freely, but placing an order needs an account.
       Navigator.of(context).pop();
       unawaited(_promptSignIn());
+      return;
+    }
+    if (listing.sellerId == client.auth.currentUser!.id) {
+      _showMessage('This is your product.', isError: true);
       return;
     }
     final total = listing.isComplimentary
@@ -5247,6 +5304,7 @@ class _CampyHomeState extends State<CampyHome> with WidgetsBindingObserver {
   Widget _wantedCard(_WantedPost post) {
     final theme = Theme.of(context);
     final highlighted = _highlightWantedId == post.id;
+    final isMine = widget.client?.auth.currentUser?.id == post.authorId;
     final name = (post.authorName?.trim().isNotEmpty ?? false)
         ? post.authorName!.trim()
         : 'A student';
@@ -5378,22 +5436,33 @@ class _CampyHomeState extends State<CampyHome> with WidgetsBindingObserver {
                     onTap: () => _shareWantedPost(post),
                   ),
                   const Spacer(),
-                  TextButton.icon(
-                    onPressed: () => post.isGig
-                        ? _applyToGig(post)
-                        : _startDirectConversation(post.authorId, name),
-                    icon: Icon(
-                      post.isGig
-                          ? Icons.assignment_turned_in_outlined
-                          : Icons.chat_bubble_outline_rounded,
-                      size: 18,
+                  if (isMine)
+                    IconButton(
+                      tooltip: post.isGig ? 'Delete gig' : 'Delete want',
+                      visualDensity: VisualDensity.compact,
+                      onPressed: () => unawaited(_confirmDeleteWantedPost(post)),
+                      icon: Icon(
+                        Icons.delete_outline_rounded,
+                        color: theme.colorScheme.error,
+                      ),
+                    )
+                  else
+                    TextButton.icon(
+                      onPressed: () => post.isGig
+                          ? _applyToGig(post)
+                          : _startDirectConversation(post.authorId, name),
+                      icon: Icon(
+                        post.isGig
+                            ? Icons.assignment_turned_in_outlined
+                            : Icons.chat_bubble_outline_rounded,
+                        size: 18,
+                      ),
+                      label: Text(
+                        post.isGig
+                            ? (post.appliedByMe ? 'Applied' : 'Apply for gig')
+                            : 'Message',
+                      ),
                     ),
-                    label: Text(
-                      post.isGig
-                          ? (post.appliedByMe ? 'Applied' : 'Apply for gig')
-                          : 'Message',
-                    ),
-                  ),
                 ],
               ),
             ],
@@ -5616,47 +5685,66 @@ class _CampyHomeState extends State<CampyHome> with WidgetsBindingObserver {
                     ),
                   ],
                   const SizedBox(height: 22),
-                  Row(
-                    children: [
-                      Expanded(
-                        child: OutlinedButton.icon(
-                          onPressed: () {
-                            Navigator.of(sheetContext).pop();
-                            unawaited(_openProfileById(post.authorId));
-                          },
-                          icon: const Icon(Icons.person_outline_rounded),
-                          label: const Text('View profile'),
+                  if (widget.client?.auth.currentUser?.id == post.authorId)
+                    SizedBox(
+                      width: double.infinity,
+                      child: OutlinedButton.icon(
+                        style: OutlinedButton.styleFrom(
+                          foregroundColor: theme.colorScheme.error,
+                          side: BorderSide(color: theme.colorScheme.error),
                         ),
-                      ),
-                      const SizedBox(width: 10),
-                      Expanded(
-                        child: FilledButton.icon(
-                          onPressed: () {
+                        onPressed: () async {
+                          final deleted = await _confirmDeleteWantedPost(post);
+                          if (deleted && sheetContext.mounted) {
                             Navigator.of(sheetContext).pop();
-                            if (post.isGig) {
-                              unawaited(_applyToGig(post));
-                            } else {
-                              unawaited(
-                                _startDirectConversation(post.authorId, name),
-                              );
-                            }
-                          },
-                          icon: Icon(
-                            post.isGig
-                                ? Icons.assignment_turned_in_outlined
-                                : Icons.chat_bubble_outline_rounded,
-                          ),
-                          label: Text(
-                            post.isGig
-                                ? (post.appliedByMe
-                                      ? 'Applied'
-                                      : 'Apply for gig')
-                                : 'Message',
+                          }
+                        },
+                        icon: const Icon(Icons.delete_outline_rounded),
+                        label: Text(post.isGig ? 'Delete gig' : 'Delete want'),
+                      ),
+                    )
+                  else
+                    Row(
+                      children: [
+                        Expanded(
+                          child: OutlinedButton.icon(
+                            onPressed: () {
+                              Navigator.of(sheetContext).pop();
+                              unawaited(_openProfileById(post.authorId));
+                            },
+                            icon: const Icon(Icons.person_outline_rounded),
+                            label: const Text('View profile'),
                           ),
                         ),
-                      ),
-                    ],
-                  ),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: FilledButton.icon(
+                            onPressed: () {
+                              Navigator.of(sheetContext).pop();
+                              if (post.isGig) {
+                                unawaited(_applyToGig(post));
+                              } else {
+                                unawaited(
+                                  _startDirectConversation(post.authorId, name),
+                                );
+                              }
+                            },
+                            icon: Icon(
+                              post.isGig
+                                  ? Icons.assignment_turned_in_outlined
+                                  : Icons.chat_bubble_outline_rounded,
+                            ),
+                            label: Text(
+                              post.isGig
+                                  ? (post.appliedByMe
+                                        ? 'Applied'
+                                        : 'Apply for gig')
+                                  : 'Message',
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
                 ],
               ),
             ),
@@ -5664,6 +5752,65 @@ class _CampyHomeState extends State<CampyHome> with WidgetsBindingObserver {
         },
       ),
     );
+  }
+
+  Future<bool> _confirmDeleteWantedPost(_WantedPost post) async {
+    final client = widget.client;
+    final userId = client?.auth.currentUser?.id;
+    if (client == null || userId == null || userId != post.authorId) {
+      return false;
+    }
+    final kindLabel = post.isGig ? 'gig' : 'want';
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: Text('Delete this $kindLabel?'),
+        content: Text(
+          '"${post.title}" will be permanently removed for everyone.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            style: FilledButton.styleFrom(
+              backgroundColor: Theme.of(dialogContext).colorScheme.error,
+              foregroundColor: Theme.of(dialogContext).colorScheme.onError,
+            ),
+            onPressed: () => Navigator.of(dialogContext).pop(true),
+            child: const Text('Delete'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true) return false;
+    try {
+      await client
+          .from('wanted_posts')
+          .delete()
+          .eq('id', post.id)
+          .eq('user_id', userId);
+      if (mounted) {
+        setState(
+          () => _wantedPosts.removeWhere((item) => item.id == post.id),
+        );
+        unawaited(_saveWantedCache());
+        _showMessage(post.isGig ? 'Gig deleted.' : 'Want deleted.');
+      }
+      return true;
+    } catch (error) {
+      if (mounted) {
+        _showMessage(
+          userFacingError(
+            error,
+            fallback: 'Could not delete this $kindLabel. Please try again.',
+          ),
+          isError: true,
+        );
+      }
+      return false;
+    }
   }
 
   /// A compact icon + count action used on wanted cards and in the detail sheet.
@@ -12505,7 +12652,7 @@ class _ChatPageState extends State<_ChatPage> with WidgetsBindingObserver {
                       }
                       return ListView.builder(
                         controller: _scrollController,
-                        padding: const EdgeInsets.fromLTRB(12, 12, 12, 12),
+                        padding: const EdgeInsets.fromLTRB(8, 10, 8, 10),
                         itemCount: messages.length,
                         itemBuilder: (context, index) {
                           final message = messages[index];
@@ -12514,12 +12661,13 @@ class _ChatPageState extends State<_ChatPage> with WidgetsBindingObserver {
                           final next = index == messages.length - 1
                               ? null
                               : messages[index + 1];
+                          final senderKey = message['sender_id']?.toString();
+                          final prevSenderKey = prev?['sender_id']?.toString();
+                          final nextSenderKey = next?['sender_id']?.toString();
                           final startsGroup =
-                              prev == null ||
-                              prev['sender_id'] != message['sender_id'];
+                              prev == null || prevSenderKey != senderKey;
                           final endsGroup =
-                              next == null ||
-                              next['sender_id'] != message['sender_id'];
+                              next == null || nextSenderKey != senderKey;
                           final senderId = message['sender_id'] as String?;
                           final messageId = message['id']?.toString() ?? '';
                           final keyId = messageId.isEmpty
@@ -12533,6 +12681,21 @@ class _ChatPageState extends State<_ChatPage> with WidgetsBindingObserver {
                           final imagePath = deleted
                               ? null
                               : message['image_path']?.toString();
+                          final replyData = message['reply_to'];
+                          final replySender = deleted
+                              ? null
+                              : message['reply_sender_name']?.toString() ??
+                                    message['reply_to_sender']?.toString() ??
+                                    (replyData is Map
+                                        ? replyData['sender_name']?.toString()
+                                        : null);
+                          final replyPreview = deleted
+                              ? null
+                              : message['reply_preview']?.toString() ??
+                                    message['reply_to_body']?.toString() ??
+                                    (replyData is Map
+                                        ? replyData['body']?.toString()
+                                        : null);
                           return KeyedSubtree(
                             key: _messageKeys.putIfAbsent(
                               keyId,
@@ -12602,7 +12765,9 @@ class _ChatPageState extends State<_ChatPage> with WidgetsBindingObserver {
                                     : null,
                                 highlighted: _highlightedMessageId == messageId,
                                 deleted: deleted,
-                                isOfficialChannel: widget.isOfficialInbox,
+                                showSenderInfo: widget.isOfficialInbox,
+                                replySender: replySender,
+                                replyPreview: replyPreview,
                               ),
                             ),
                           );
@@ -13061,7 +13226,9 @@ class _ChatBubble extends StatelessWidget {
     this.isMentioned = false,
     this.onMentionJump,
     this.highlighted = false,
-    this.isOfficialChannel = false,
+    this.showSenderInfo = false,
+    this.replySender,
+    this.replyPreview,
   });
 
   final SupabaseClient client;
@@ -13093,7 +13260,14 @@ class _ChatBubble extends StatelessWidget {
   final bool isMentioned;
   final VoidCallback? onMentionJump;
   final bool highlighted;
-  final bool isOfficialChannel;
+  final bool showSenderInfo;
+  final String? replySender;
+  final String? replyPreview;
+
+  static const double _tailWidth = 7.0;
+  static const double _avatarRadius = 13.0;
+  static const double _avatarGap = 6.0;
+  static const double _avatarSlot = (_avatarRadius * 2) + _avatarGap; // 32dp
 
   @override
   Widget build(BuildContext context) {
@@ -13101,9 +13275,11 @@ class _ChatBubble extends StatelessWidget {
     final scheme = theme.colorScheme;
     final bg = own ? scheme.primaryContainer : scheme.surfaceContainerHighest;
     final textColor = own ? scheme.onPrimaryContainer : scheme.onSurface;
-    // 80% of screen width is the maximum bubble width.
+    final metaColor = own
+        ? scheme.onPrimaryContainer.withValues(alpha: 0.72)
+        : scheme.onSurfaceVariant;
     final screenWidth = MediaQuery.sizeOf(context).width;
-    final maxWidth = screenWidth * 0.80;
+    final maxBubbleArea = screenWidth * 0.80;
     final hasText = text.trim().isNotEmpty;
     final timeLabel = createdAt == null
         ? null
@@ -13112,15 +13288,107 @@ class _ChatBubble extends StatelessWidget {
             alwaysUse24HourFormat: MediaQuery.of(context).alwaysUse24HourFormat,
           );
     final showStatus = own && (pending || hasText || imagePath != null);
-    // The small avatar sits OUTSIDE the bubble on the first message of each
-    // received run (showTail=true). Subsequent messages in the same run are
-    // indented 28dp so their left edge lines up with the first bubble.
-    final outsideAvatar = !own && showTail;
-    // For the official channel, use _OfficialAvatar; otherwise _PeerAvatar.
-    final outsideOfficialAvatar = outsideAvatar && isOfficialChannel;
+    final hasReply =
+        (replyPreview?.trim().isNotEmpty ?? false) ||
+        (replySender?.trim().isNotEmpty ?? false);
 
-    // Bubble content width must leave room for the outside avatar + gap (28dp).
-    final bubbleMaxWidth = maxWidth - (outsideAvatar ? 28.0 : 0.0);
+    // Group chats (including Campy Official) show the sender's own avatar
+    // beside the tail and their name inside the bubble on the first message
+    // of a received run. Own messages and 1:1 chats never show either.
+    final showGroupSender = !own && showSenderInfo;
+    final showGroupAvatar = showGroupSender && showTail;
+    final bubbleMaxWidth =
+        (maxBubbleArea - (showGroupSender ? _avatarSlot : 0.0) - _tailWidth)
+            .clamp(120.0, screenWidth);
+
+    // Horizontal insets keep visible bubble body edges perfectly aligned
+    // between tailed first-in-run bubbles and tail-less follow-up bubbles.
+    final padLeft = 10.0 + (!own && showTail ? _tailWidth : 0.0);
+    final padRight = 10.0 + (own && showTail ? _tailWidth : 0.0);
+
+    final metaStyle = theme.textTheme.labelSmall?.copyWith(
+      color: metaColor,
+      fontSize: 10.5,
+      height: 1.0,
+    );
+    final metaWidget = (timeLabel != null || showStatus)
+        ? Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (timeLabel != null) Text(timeLabel, style: metaStyle),
+              if (showStatus) ...[
+                const SizedBox(width: 3),
+                Icon(
+                  pending
+                      ? Icons.schedule_rounded
+                      : read
+                      ? Icons.done_all_rounded
+                      : delivered
+                      ? Icons.done_all_rounded
+                      : Icons.check_rounded,
+                  size: 14,
+                  color: pending
+                      ? _orange
+                      : read
+                      ? const Color(0xFF229A55)
+                      : metaColor,
+                ),
+              ],
+            ],
+          )
+        : null;
+
+    final bodyStyle = theme.textTheme.bodyLarge?.copyWith(
+      color: textColor,
+      height: 1.28,
+      fontStyle: deleted ? FontStyle.italic : null,
+    );
+
+    final hasExtrasBelowText =
+        isMentioned ||
+        (kind == 'order_request' && !own && dealId != null) ||
+        (kind == 'gig_application' && !own && gigApplicationId != null) ||
+        (kind == 'gig_selected' && actionConversationId != null);
+
+    // Measure whether the timestamp fits on the same line as the text so we
+    // never need IntrinsicWidth around a LayoutBuilder.
+    final maxTextWidth = (bubbleMaxWidth - 20.0).clamp(80.0, screenWidth);
+    double metaWidth = 0;
+    if (metaWidget != null) {
+      if (timeLabel != null) {
+        final mp = TextPainter(
+          text: TextSpan(text: timeLabel, style: metaStyle),
+          textDirection: Directionality.of(context),
+          textScaler: MediaQuery.textScalerOf(context),
+        )..layout();
+        metaWidth += mp.width;
+      }
+      if (showStatus) metaWidth += (timeLabel != null ? 3 : 0) + 14;
+    }
+
+    final inlineMeta = hasText && metaWidget != null && !hasExtrasBelowText;
+    bool putMetaInlineRow = false;
+    bool putMetaOverlay = false;
+    bool isLongText = false;
+    if (inlineMeta) {
+      final tp = TextPainter(
+        text: TextSpan(text: text, style: bodyStyle),
+        textDirection: Directionality.of(context),
+        textScaler: MediaQuery.textScalerOf(context),
+      )..layout(maxWidth: maxTextWidth);
+      isLongText = tp.height > _chatCollapsedMessageHeight;
+      if (!isLongText) {
+        final metrics = tp.computeLineMetrics();
+        final lastLineWidth = metrics.isNotEmpty ? metrics.last.width : 0.0;
+        if (metrics.length <= 1 &&
+            lastLineWidth + 8.0 + metaWidth <= maxTextWidth) {
+          putMetaInlineRow = true;
+        } else if (metrics.length > 1 &&
+            lastLineWidth + 8.0 + metaWidth <= maxTextWidth) {
+          putMetaOverlay = true;
+        }
+      }
+    }
 
     return Align(
       alignment: own ? Alignment.centerRight : Alignment.centerLeft,
@@ -13128,284 +13396,304 @@ class _ChatBubble extends StatelessWidget {
         padding: EdgeInsets.only(
           top: showTail ? 8 : 2,
           bottom: endsGroup ? 2 : 0,
-          // For received messages without a tail (same-run follow-ups),
-          // indent 28dp to align with first-in-run bubble.
-          left: own ? 48 : (!own && !showTail ? 28 : 0),
-          right: own ? 0 : 48,
+          left: own
+              ? 0
+              : showGroupSender
+              ? (showTail ? 0 : _avatarSlot + _tailWidth)
+              : (showTail ? 0 : _tailWidth),
+          right: own ? (showTail ? 0 : _tailWidth) : 0,
         ),
         child: Row(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            // Outside avatar — only on first message of a received run.
-            if (outsideAvatar) ...[
-              Padding(
-                padding: const EdgeInsets.only(top: 2),
-                child: InkWell(
-                  onTap: onOpenProfile,
-                  customBorder: const CircleBorder(),
-                  child: outsideOfficialAvatar
-                      ? const _OfficialAvatar(radius: 11)
-                      : _PeerAvatar(peer: sender, radius: 11),
-                ),
+            if (showGroupAvatar) ...[
+              InkWell(
+                onTap: onOpenProfile,
+                customBorder: const CircleBorder(),
+                child: sender?.isOfficial == true
+                    ? const _OfficialAvatar(radius: _avatarRadius)
+                    : _PeerAvatar(peer: sender, radius: _avatarRadius),
               ),
-              const SizedBox(width: 6),
+              const SizedBox(width: _avatarGap),
             ],
-            // Bubble: ConstrainedBox caps width, IntrinsicWidth makes it hug.
             ConstrainedBox(
-              constraints: BoxConstraints(maxWidth: bubbleMaxWidth),
-              child: IntrinsicWidth(
-                stepWidth: 1.0,
-                child: CustomPaint(
-                  painter: _BubblePainter(
-                    color: bg,
-                    own: own,
-                    showTail: showTail,
-                    highlighted: highlighted,
-                    highlightColor: scheme.primary,
-                  ),
-                  child: Padding(
-                    padding: const EdgeInsets.fromLTRB(10, 6, 10, 6),
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        // Sender name row — shown only on the first message of
-                        // a received run (showTail=true). Own messages never
-                        // show a name row.
-                        if (!own && showTail) ...[
-                          Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              ConstrainedBox(
-                                constraints: BoxConstraints(
-                                  maxWidth: bubbleMaxWidth - 20,
-                                ),
-                                child: InkWell(
-                                  onTap: onOpenProfile,
-                                  child: _VerifiedName(
-                                    name: outsideOfficialAvatar
-                                        ? 'Campy Official'
-                                        : sender?.name ?? 'Campus member',
-                                    verified: outsideOfficialAvatar
-                                        ? true
-                                        : sender?.verified ?? false,
-                                    style: theme.textTheme.labelMedium
-                                        ?.copyWith(
-                                          fontWeight: FontWeight.w900,
-                                        ),
-                                  ),
-                                ),
-                              ),
-                            ],
-                          ),
-                          const SizedBox(height: 5),
-                        ],
-                        if (imagePath != null) ...[
-                          ClipRRect(
-                            borderRadius: BorderRadius.circular(10),
-                            child: Stack(
-                              children: [
-                                _ChatMessageImage(
-                                  client: client,
-                                  bucket: imageBucket,
-                                  path: imagePath!,
-                                  cachedUrl: cachedImageUrl,
-                                  width: 190,
-                                ),
-                                if (onSaveImage != null)
-                                  Positioned(
-                                    right: 6,
-                                    bottom: 6,
-                                    child: Material(
-                                      color: Colors.black54,
-                                      shape: const CircleBorder(),
-                                      child: IconButton(
-                                        tooltip: 'Save image to device',
-                                        visualDensity: VisualDensity.compact,
-                                        constraints:
-                                            const BoxConstraints.tightFor(
-                                              width: 36,
-                                              height: 36,
-                                            ),
-                                        padding: EdgeInsets.zero,
-                                        onPressed: onSaveImage,
-                                        icon: const Icon(
-                                          Icons.download_rounded,
-                                          color: Colors.white,
-                                          size: 19,
-                                        ),
-                                      ),
-                                    ),
-                                  ),
-                              ],
-                            ),
-                          ),
-                          if (hasText) const SizedBox(height: 6),
-                        ],
-                        if (kind == 'order_request' && !own) ...[
-                          Text(
-                            '${sender?.name ?? 'Buyer'} wants to buy this product',
-                            style: theme.textTheme.bodyMedium?.copyWith(
-                              color: textColor,
+              constraints: BoxConstraints(
+                maxWidth: bubbleMaxWidth + (showTail ? _tailWidth : 0),
+              ),
+              child: CustomPaint(
+                painter: _BubblePainter(
+                  color: bg,
+                  own: own,
+                  showTail: showTail,
+                  highlighted: highlighted,
+                  highlightColor: scheme.primary,
+                ),
+                child: Padding(
+                  padding: EdgeInsets.fromLTRB(padLeft, 6, padRight, 6),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      if (showGroupSender && showTail) ...[
+                        InkWell(
+                          onTap: onOpenProfile,
+                          child: _VerifiedName(
+                            name: sender?.name ?? 'Campus member',
+                            verified: sender?.verified ?? false,
+                            style: theme.textTheme.labelMedium?.copyWith(
+                              color: scheme.primary,
                               fontWeight: FontWeight.w800,
                             ),
                           ),
-                          if (hasText) const SizedBox(height: 4),
-                        ],
-                        if (kind == 'gig_application' && !own)
-                          Padding(
-                            padding: const EdgeInsets.only(bottom: 6),
-                            child: Text(
-                              'Gig application',
-                              style: theme.textTheme.labelLarge?.copyWith(
-                                color: _teal,
-                                fontWeight: FontWeight.w900,
-                              ),
-                            ),
-                          ),
-                        if (hasText)
-                          _ExpandableChatText(
-                            text: text,
-                            style: theme.textTheme.bodyLarge?.copyWith(
-                              color: textColor,
-                              fontStyle: deleted ? FontStyle.italic : null,
-                            ),
-                            onOpenLink: (url) =>
-                                unawaited(_openExternalLink(context, url)),
-                            onOpenMention: onOpenUsername,
-                          ),
-                        if (isMentioned)
-                          Align(
-                            alignment: Alignment.centerRight,
-                            child: IconButton(
-                              tooltip: 'Jump to your mention',
-                              visualDensity: VisualDensity.compact,
-                              constraints: const BoxConstraints(
-                                minWidth: 30,
-                                minHeight: 30,
-                              ),
-                              padding: EdgeInsets.zero,
-                              iconSize: 17,
-                              onPressed: onMentionJump,
-                              icon: Icon(
-                                Icons.alternate_email_rounded,
-                                color: scheme.primary,
-                              ),
-                            ),
-                          ),
-                        if (kind == 'order_request' &&
-                            !own &&
-                            dealId != null) ...[
-                          const SizedBox(height: 10),
-                          Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              FilledButton.tonalIcon(
-                                onPressed: () =>
-                                    onRespond?.call(dealId!, true),
-                                icon: const Icon(
-                                  Icons.check_rounded,
-                                  size: 18,
-                                ),
-                                label: const Text('Accept'),
-                              ),
-                              const SizedBox(width: 6),
-                              OutlinedButton(
-                                onPressed: () =>
-                                    onRespond?.call(dealId!, false),
-                                child: const Text('Decline'),
-                              ),
-                            ],
-                          ),
-                        ],
-                        if (kind == 'gig_application' &&
-                            !own &&
-                            gigApplicationId != null) ...[
-                          const SizedBox(height: 10),
-                          Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              FilledButton.tonalIcon(
-                                onPressed: reviewingApplication
-                                    ? null
-                                    : () => onReviewGigApplication?.call(
-                                        gigApplicationId!,
-                                        true,
-                                      ),
-                                icon: const Icon(
-                                  Icons.check_rounded,
-                                  size: 18,
-                                ),
-                                label: const Text('Approve'),
-                              ),
-                              const SizedBox(width: 6),
-                              OutlinedButton(
-                                onPressed: reviewingApplication
-                                    ? null
-                                    : () => onReviewGigApplication?.call(
-                                        gigApplicationId!,
-                                        false,
-                                      ),
-                                child: const Text('Reject'),
-                              ),
-                            ],
-                          ),
-                        ],
-                        if (kind == 'gig_selected' &&
-                            actionConversationId != null) ...[
-                          const SizedBox(height: 8),
-                          FilledButton.tonalIcon(
-                            onPressed: () => onOpenActionConversation?.call(
-                              actionConversationId!,
-                            ),
-                            icon: const Icon(
-                              Icons.chat_bubble_outline_rounded,
-                            ),
-                            label: const Text('Message advertiser'),
-                          ),
-                        ],
-                        // Time and status ticks, right-aligned, bottom of bubble.
-                        if (timeLabel != null || showStatus)
-                          Align(
-                            alignment: Alignment.bottomRight,
-                            child: Padding(
-                              padding: const EdgeInsets.only(top: 2),
-                              child: Row(
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  if (timeLabel != null)
-                                    Text(
-                                      timeLabel,
-                                      style: theme.textTheme.labelSmall
-                                          ?.copyWith(
-                                            color: scheme.onSurfaceVariant,
-                                          ),
-                                    ),
-                                  if (showStatus) ...[
-                                    const SizedBox(width: 4),
-                                    Icon(
-                                      pending
-                                          ? Icons.schedule_rounded
-                                          : read
-                                          ? Icons.done_all_rounded
-                                          : delivered
-                                          ? Icons.done_all_rounded
-                                          : Icons.check_rounded,
-                                      size: 16,
-                                      color: pending
-                                          ? _orange
-                                          : read
-                                          ? const Color(0xFF229A55)
-                                          : scheme.onSurfaceVariant,
-                                    ),
-                                  ],
-                                ],
-                              ),
-                            ),
-                          ),
+                        ),
+                        const SizedBox(height: 2),
                       ],
-                    ),
+                      if (hasReply) ...[
+                        Container(
+                          margin: const EdgeInsets.only(bottom: 5),
+                          padding: const EdgeInsets.fromLTRB(8, 4, 8, 4),
+                          decoration: BoxDecoration(
+                            color: Colors.black.withValues(alpha: 0.06),
+                            borderRadius: BorderRadius.circular(8),
+                            border: Border(
+                              left: BorderSide(
+                                color: scheme.primary,
+                                width: 3,
+                              ),
+                            ),
+                          ),
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              if (replySender?.trim().isNotEmpty ?? false)
+                                Text(
+                                  replySender!.trim(),
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: theme.textTheme.labelSmall?.copyWith(
+                                    color: scheme.primary,
+                                    fontWeight: FontWeight.w800,
+                                  ),
+                                ),
+                              if (replyPreview?.trim().isNotEmpty ?? false)
+                                Text(
+                                  replyPreview!.trim(),
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: theme.textTheme.bodySmall?.copyWith(
+                                    color: textColor.withValues(alpha: 0.78),
+                                  ),
+                                ),
+                            ],
+                          ),
+                        ),
+                      ],
+                      if (imagePath != null) ...[
+                        ClipRRect(
+                          borderRadius: BorderRadius.circular(9),
+                          child: Stack(
+                            children: [
+                              _ChatMessageImage(
+                                client: client,
+                                bucket: imageBucket,
+                                path: imagePath!,
+                                cachedUrl: cachedImageUrl,
+                                width: maxTextWidth.clamp(140.0, 220.0),
+                              ),
+                              if (onSaveImage != null)
+                                Positioned(
+                                  right: 6,
+                                  bottom: 6,
+                                  child: Material(
+                                    color: Colors.black54,
+                                    shape: const CircleBorder(),
+                                    child: IconButton(
+                                      tooltip: 'Save image to device',
+                                      visualDensity: VisualDensity.compact,
+                                      constraints:
+                                          const BoxConstraints.tightFor(
+                                            width: 34,
+                                            height: 34,
+                                          ),
+                                      padding: EdgeInsets.zero,
+                                      onPressed: onSaveImage,
+                                      icon: const Icon(
+                                        Icons.download_rounded,
+                                        color: Colors.white,
+                                        size: 18,
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                            ],
+                          ),
+                        ),
+                        if (hasText) const SizedBox(height: 4),
+                      ],
+                      if (kind == 'order_request' && !own) ...[
+                        Text(
+                          '${sender?.name ?? 'Buyer'} wants to buy this product',
+                          style: theme.textTheme.bodyMedium?.copyWith(
+                            color: textColor,
+                            fontWeight: FontWeight.w800,
+                          ),
+                        ),
+                        if (hasText) const SizedBox(height: 4),
+                      ],
+                      if (kind == 'gig_application' && !own)
+                        Padding(
+                          padding: const EdgeInsets.only(bottom: 4),
+                          child: Text(
+                            'Gig application',
+                            style: theme.textTheme.labelLarge?.copyWith(
+                              color: _teal,
+                              fontWeight: FontWeight.w900,
+                            ),
+                          ),
+                        ),
+                      if (hasText && putMetaInlineRow && metaWidget != null)
+                        Row(
+                          mainAxisSize: MainAxisSize.min,
+                          crossAxisAlignment: CrossAxisAlignment.end,
+                          children: [
+                            Flexible(
+                              child: _ExpandableChatText(
+                                text: text,
+                                style: bodyStyle,
+                                maxWidth: maxTextWidth - metaWidth - 8.0,
+                                onOpenLink: (url) =>
+                                    unawaited(_openExternalLink(context, url)),
+                                onOpenMention: onOpenUsername,
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            Padding(
+                              padding: const EdgeInsets.only(bottom: 1),
+                              child: metaWidget,
+                            ),
+                          ],
+                        )
+                      else if (hasText && putMetaOverlay && metaWidget != null)
+                        Stack(
+                          children: [
+                            _ExpandableChatText(
+                              text: text,
+                              style: bodyStyle,
+                              maxWidth: maxTextWidth,
+                              onOpenLink: (url) =>
+                                  unawaited(_openExternalLink(context, url)),
+                              onOpenMention: onOpenUsername,
+                            ),
+                            Positioned(
+                              right: 0,
+                              bottom: 0,
+                              child: metaWidget,
+                            ),
+                          ],
+                        )
+                      else if (hasText)
+                        _ExpandableChatText(
+                          text: text,
+                          style: bodyStyle,
+                          maxWidth: maxTextWidth,
+                          onOpenLink: (url) =>
+                              unawaited(_openExternalLink(context, url)),
+                          onOpenMention: onOpenUsername,
+                        ),
+                      if (isMentioned)
+                        Align(
+                          alignment: Alignment.centerRight,
+                          child: IconButton(
+                            tooltip: 'Jump to your mention',
+                            visualDensity: VisualDensity.compact,
+                            constraints: const BoxConstraints(
+                              minWidth: 30,
+                              minHeight: 30,
+                            ),
+                            padding: EdgeInsets.zero,
+                            iconSize: 17,
+                            onPressed: onMentionJump,
+                            icon: Icon(
+                              Icons.alternate_email_rounded,
+                              color: scheme.primary,
+                            ),
+                          ),
+                        ),
+                      if (kind == 'order_request' &&
+                          !own &&
+                          dealId != null) ...[
+                        const SizedBox(height: 8),
+                        Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            FilledButton.tonalIcon(
+                              onPressed: () => onRespond?.call(dealId!, true),
+                              icon: const Icon(Icons.check_rounded, size: 18),
+                              label: const Text('Accept'),
+                            ),
+                            const SizedBox(width: 6),
+                            OutlinedButton(
+                              onPressed: () => onRespond?.call(dealId!, false),
+                              child: const Text('Decline'),
+                            ),
+                          ],
+                        ),
+                      ],
+                      if (kind == 'gig_application' &&
+                          !own &&
+                          gigApplicationId != null) ...[
+                        const SizedBox(height: 8),
+                        Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            FilledButton.tonalIcon(
+                              onPressed: reviewingApplication
+                                  ? null
+                                  : () => onReviewGigApplication?.call(
+                                      gigApplicationId!,
+                                      true,
+                                    ),
+                              icon: const Icon(Icons.check_rounded, size: 18),
+                              label: const Text('Approve'),
+                            ),
+                            const SizedBox(width: 6),
+                            OutlinedButton(
+                              onPressed: reviewingApplication
+                                  ? null
+                                  : () => onReviewGigApplication?.call(
+                                      gigApplicationId!,
+                                      false,
+                                    ),
+                              child: const Text('Reject'),
+                            ),
+                          ],
+                        ),
+                      ],
+                      if (kind == 'gig_selected' &&
+                          actionConversationId != null) ...[
+                        const SizedBox(height: 6),
+                        FilledButton.tonalIcon(
+                          onPressed: () => onOpenActionConversation?.call(
+                            actionConversationId!,
+                          ),
+                          icon: const Icon(Icons.chat_bubble_outline_rounded),
+                          label: const Text('Message advertiser'),
+                        ),
+                      ],
+                      if (metaWidget != null &&
+                          !putMetaInlineRow &&
+                          !putMetaOverlay)
+                        Padding(
+                          padding: const EdgeInsets.only(top: 2),
+                          child: Align(
+                            alignment: Alignment.bottomRight,
+                            widthFactor: 1.0,
+                            child: metaWidget,
+                          ),
+                        ),
+                    ],
                   ),
                 ),
               ),
@@ -13423,12 +13711,14 @@ class _ExpandableChatText extends StatefulWidget {
   const _ExpandableChatText({
     required this.text,
     required this.style,
+    required this.maxWidth,
     this.onOpenLink,
     this.onOpenMention,
   });
 
   final String text;
   final TextStyle? style;
+  final double maxWidth;
   final ValueChanged<String>? onOpenLink;
   final ValueChanged<String>? onOpenMention;
 
@@ -13440,53 +13730,51 @@ class _ExpandableChatTextState extends State<_ExpandableChatText> {
   bool _expanded = false;
 
   @override
-  Widget build(BuildContext context) => LayoutBuilder(
-    builder: (context, constraints) {
-      final painter = TextPainter(
-        text: TextSpan(text: widget.text, style: widget.style),
-        textDirection: Directionality.of(context),
-        textScaler: MediaQuery.textScalerOf(context),
-      )..layout(maxWidth: constraints.maxWidth);
-      final overflows = painter.height > _chatCollapsedMessageHeight;
-      final message = InteractiveText(
-        text: widget.text,
-        style: widget.style,
-        onOpenLink: widget.onOpenLink,
-        onOpenMention: widget.onOpenMention,
-        textWidthBasis: TextWidthBasis.longestLine,
-      );
-      if (!overflows || _expanded) return message;
-      return Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          ClipRect(
-            child: SizedBox(
-              height: _chatCollapsedMessageHeight,
-              child: Align(
-                alignment: Alignment.topLeft,
-                widthFactor: 1,
-                child: message,
+  Widget build(BuildContext context) {
+    final painter = TextPainter(
+      text: TextSpan(text: widget.text, style: widget.style),
+      textDirection: Directionality.of(context),
+      textScaler: MediaQuery.textScalerOf(context),
+    )..layout(maxWidth: widget.maxWidth);
+    final overflows = painter.height > _chatCollapsedMessageHeight;
+    final message = InteractiveText(
+      text: widget.text,
+      style: widget.style,
+      onOpenLink: widget.onOpenLink,
+      onOpenMention: widget.onOpenMention,
+      textWidthBasis: TextWidthBasis.longestLine,
+    );
+    if (!overflows || _expanded) return message;
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        ClipRect(
+          child: SizedBox(
+            height: _chatCollapsedMessageHeight,
+            child: Align(
+              alignment: Alignment.topLeft,
+              widthFactor: 1,
+              child: message,
+            ),
+          ),
+        ),
+        GestureDetector(
+          onTap: () => setState(() => _expanded = true),
+          child: const Padding(
+            padding: EdgeInsets.only(top: 4),
+            child: Text(
+              'view more',
+              style: TextStyle(
+                color: Color(0xFF2E8E86),
+                fontWeight: FontWeight.w800,
               ),
             ),
           ),
-          GestureDetector(
-            onTap: () => setState(() => _expanded = true),
-            child: const Padding(
-              padding: EdgeInsets.only(top: 4),
-              child: Text(
-                'view more',
-                style: TextStyle(
-                  color: Color(0xFF2E8E86),
-                  fontWeight: FontWeight.w800,
-                ),
-              ),
-            ),
-          ),
-        ],
-      );
-    },
-  );
+        ),
+      ],
+    );
+  }
 }
 
 /// Paints a rounded bubble with a small tail on the sender's top corner.
@@ -13567,29 +13855,39 @@ class _ChatWallpaper extends StatelessWidget {
   Widget build(BuildContext context) {
     final color = Theme.of(
       context,
-    ).colorScheme.onSurfaceVariant.withValues(alpha: 0.07);
+    ).colorScheme.onSurfaceVariant.withValues(alpha: 0.055);
     return IgnorePointer(
-      child: CustomPaint(
-        painter: _ChatWallpaperPainter(color: color),
+      child: RepaintBoundary(
+        child: ClipRect(
+          child: CustomPaint(
+            painter: _ChatWallpaperPainter(color: color),
+          ),
+        ),
       ),
     );
   }
 }
 
-/// Paints ~80 campus-themed icon glyphs in a dense grid with varied sizes and
-/// rotations. Uses [TextPainter] with the Material icon font so no asset images
-/// are needed.
+/// Tiles a dense, evenly spaced campus-themed doodle pattern (books, grad
+/// caps, food, bags, phones, Wi-Fi, laptops, etc.) with varied sizes and
+/// rotations across the viewport. Uses a fixed square tile size so the spacing
+/// stays uniform on every screen ratio and never scrolls with messages.
 class _ChatWallpaperPainter extends CustomPainter {
   const _ChatWallpaperPainter({required this.color});
 
   final Color color;
 
-  // 15 campus-themed icons from the Material icon font.
+  static const _tileSize = 216.0;
+  static const _tileCols = 6;
+  static const _tileRows = 6;
+
   static const _icons = <IconData>[
     Icons.menu_book_outlined,
     Icons.school_outlined,
     Icons.fastfood_outlined,
+    Icons.local_cafe_outlined,
     Icons.shopping_bag_outlined,
+    Icons.backpack_outlined,
     Icons.phone_iphone_outlined,
     Icons.wifi_rounded,
     Icons.chat_bubble_outline_rounded,
@@ -13598,15 +13896,16 @@ class _ChatWallpaperPainter extends CustomPainter {
     Icons.directions_bike_outlined,
     Icons.headphones_outlined,
     Icons.local_pizza_outlined,
-    Icons.card_giftcard_outlined,
+    Icons.edit_outlined,
+    Icons.calculate_outlined,
     Icons.sports_soccer_outlined,
     Icons.music_note_outlined,
+    Icons.lightbulb_outline_rounded,
+    Icons.camera_alt_outlined,
   ];
 
-  // Deterministic pseudo-random values derived from (col, row) index so the
-  // pattern never changes on rebuild.
+  // Deterministic pseudo-random values derived from tile cell coordinates.
   static double _hash(int col, int row, int salt) {
-    // Cheap integer hash → [0, 1).
     int v = col * 2654435761 ^ row * 2246822519 ^ salt * 2166136261;
     v = ((v >> 16) ^ v) & 0x7FFFFFFF;
     return (v % 1000) / 1000.0;
@@ -13614,28 +13913,23 @@ class _ChatWallpaperPainter extends CustomPainter {
 
   @override
   void paint(Canvas canvas, Size size) {
-    // Aim for roughly 8 columns × 10 rows = 80 icons.
-    const cols = 8;
-    const rows = 10;
-    final cellW = size.width / cols;
-    final cellH = size.height / rows;
+    final cellW = _tileSize / _tileCols;
+    final cellH = _tileSize / _tileRows;
 
-    for (int row = 0; row < rows; row++) {
-      for (int col = 0; col < cols; col++) {
-        final iconIndex = (col * 3 + row * 7) % _icons.length;
-        final icon = _icons[iconIndex];
-
-        // Size in [18, 30].
-        final iconSize = 18.0 + _hash(col, row, 1) * 12.0;
-        // Rotation in [-30°, +30°].
+    // Pre-layout each glyph in the single repeating tile once for smooth repaints.
+    final glyphs = <_TileGlyph>[];
+    for (int row = 0; row < _tileRows; row++) {
+      final rowOffset = row.isOdd ? cellW * 0.42 : 0.0;
+      for (int col = 0; col < _tileCols; col++) {
+        final idx = (col * 5 + row * 7 + (row.isOdd ? 3 : 0)) % _icons.length;
+        final icon = _icons[idx];
+        final iconSize = 14.0 + _hash(col, row, 1) * 10.0;
         final rotation =
-            (_hash(col, row, 2) - 0.5) * 2 * (30 * 3.14159265 / 180);
-        // Jitter position within the cell.
-        final jitterX = (_hash(col, row, 3) - 0.5) * cellW * 0.5;
-        final jitterY = (_hash(col, row, 4) - 0.5) * cellH * 0.5;
-        final cx = cellW * (col + 0.5) + jitterX;
-        final cy = cellH * (row + 0.5) + jitterY;
-
+            (_hash(col, row, 2) - 0.5) * 2 * (32 * 3.14159265 / 180);
+        final jitterX = (_hash(col, row, 3) - 0.5) * 8.0;
+        final jitterY = (_hash(col, row, 4) - 0.5) * 8.0;
+        final cx = (col + 0.5) * cellW + rowOffset + jitterX;
+        final cy = (row + 0.5) * cellH + jitterY;
         final tp = TextPainter(
           text: TextSpan(
             text: String.fromCharCode(icon.codePoint),
@@ -13648,18 +13942,41 @@ class _ChatWallpaperPainter extends CustomPainter {
           ),
           textDirection: TextDirection.ltr,
         )..layout();
+        glyphs.add(_TileGlyph(cx % _tileSize, cy % _tileSize, rotation, tp));
+      }
+    }
 
-        canvas.save();
-        canvas.translate(cx, cy);
-        canvas.rotate(rotation);
-        tp.paint(canvas, Offset(-tp.width / 2, -tp.height / 2));
-        canvas.restore();
+    final tilesX = (size.width / _tileSize).ceil();
+    final tilesY = (size.height / _tileSize).ceil();
+    for (int ty = 0; ty < tilesY; ty++) {
+      final dy = ty * _tileSize;
+      for (int tx = 0; tx < tilesX; tx++) {
+        final dx = tx * _tileSize;
+        for (final g in glyphs) {
+          final px = dx + g.x;
+          final py = dy + g.y;
+          if (px > size.width + 24 || py > size.height + 24) continue;
+          canvas.save();
+          canvas.translate(px, py);
+          canvas.rotate(g.rotation);
+          g.painter.paint(canvas, Offset(-g.painter.width / 2, -g.painter.height / 2));
+          canvas.restore();
+        }
       }
     }
   }
 
   @override
   bool shouldRepaint(_ChatWallpaperPainter old) => old.color != color;
+}
+
+class _TileGlyph {
+  const _TileGlyph(this.x, this.y, this.rotation, this.painter);
+
+  final double x;
+  final double y;
+  final double rotation;
+  final TextPainter painter;
 }
 
 class _EmailAuthSheet extends StatefulWidget {

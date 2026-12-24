@@ -179,6 +179,9 @@ class _EventDetailPageState extends State<EventDetailPage> {
       }
       return;
     }
+    if (_event.hostId == widget.client.auth.currentUser!.id) {
+      return _message('This is your event.', error: true);
+    }
     final name = _nameController.text.trim();
     final phone = _phoneController.text.trim();
     if (name.length < 2) {

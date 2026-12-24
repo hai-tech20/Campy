@@ -74,10 +74,13 @@ class _AppInstallGateState extends State<AppInstallGate> {
 }
 
 /// Shows the "Get the Campy app" prompt unless Campy is already installed.
-Future<void> maybePromptAppInstall(BuildContext context) async {
+Future<void> maybePromptAppInstall(
+  BuildContext context, {
+  bool force = false,
+}) async {
   if (!web_install.supportsInstallPrompt()) return;
-  if (web_install.isAppInstalled()) return;
-  if (_promptedThisSession) return;
+  if (!force && web_install.isAppInstalled()) return;
+  if (!force && _promptedThisSession) return;
   _promptedThisSession = true;
 
   await showDialog<void>(
@@ -95,6 +98,7 @@ class _InstallDialog extends StatefulWidget {
 
 class _InstallDialogState extends State<_InstallDialog> {
   bool _busy = false;
+  bool _showIosGuide = false;
 
   Future<void> _install() async {
     setState(() => _busy = true);
@@ -208,25 +212,60 @@ class _InstallDialogState extends State<_InstallDialog> {
   List<Widget> _actions(String platform, bool canPrompt) {
     final widgets = <Widget>[];
 
-    // 1. The best action for this visitor.
+    // 1. Primary action tailored to the visitor's device.
     if (platform == 'ios') {
       final target = _targetFor('ios');
-      if (target != null) {
-        widgets
-          ..add(
-            _primaryButton(
-              label: 'Download for iPhone / iPad',
-              onPressed: () => _download(target.url, store: true),
-            ),
-          )
-          ..add(const SizedBox(height: 10));
-      }
-      widgets.add(_installHint(_iosHint));
-    } else if (canPrompt) {
-      // Android and desktop browsers expose a native one-tap install.
       widgets.add(
         _primaryButton(
-          label: _busy ? 'Opening installer…' : 'Install app',
+          label: 'Download for iOS',
+          onPressed: () {
+            if (target != null) {
+              _download(target.url, store: true);
+            } else {
+              setState(() => _showIosGuide = true);
+            }
+          },
+        ),
+      );
+      if (target == null && _showIosGuide) {
+        widgets
+          ..add(const SizedBox(height: 12))
+          ..add(_iosStepsCard());
+      } else if (target == null) {
+        widgets
+          ..add(const SizedBox(height: 10))
+          ..add(_installHint(_iosHint));
+      }
+    } else if (platform == 'android') {
+      final target = _targetFor('android');
+      if (target != null) {
+        widgets.add(
+          _primaryButton(
+            label: 'Download for Android',
+            onPressed: () => _download(target.url, store: target.store),
+          ),
+        );
+      }
+      if (canPrompt) {
+        widgets.add(
+          Align(
+            alignment: Alignment.center,
+            child: TextButton(
+              onPressed: _busy ? null : _install,
+              child: Text(
+                _busy ? 'Opening installer…' : 'Or install web app',
+              ),
+            ),
+          ),
+        );
+      } else if (target == null) {
+        widgets.add(_installHint(_manualHint(platform)));
+      }
+    } else if (canPrompt) {
+      // Desktop browsers expose a native one-tap PWA install.
+      widgets.add(
+        _primaryButton(
+          label: _busy ? 'Opening installer…' : 'Install web app',
           onPressed: _busy ? null : _install,
         ),
       );
@@ -345,9 +384,74 @@ class _InstallDialogState extends State<_InstallDialog> {
     );
   }
 
+  Widget _iosStepsCard() {
+    final colors = Theme.of(context).colorScheme;
+    Widget step(String number, String text) => Padding(
+      padding: const EdgeInsets.only(top: 6),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Container(
+            width: 20,
+            height: 20,
+            alignment: Alignment.center,
+            decoration: const BoxDecoration(
+              color: _teal,
+              shape: BoxShape.circle,
+            ),
+            child: Text(
+              number,
+              style: const TextStyle(
+                color: Colors.white,
+                fontSize: 11,
+                fontWeight: FontWeight.w800,
+              ),
+            ),
+          ),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(
+              text,
+              style: TextStyle(
+                color: colors.onSurface,
+                fontSize: 12.5,
+                height: 1.35,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+
+    return Container(
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: _teal.withValues(alpha: 0.08),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: _teal.withValues(alpha: 0.25)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            'Install Campy Web App on iPhone',
+            style: TextStyle(
+              color: colors.onSurface,
+              fontWeight: FontWeight.w900,
+              fontSize: 13,
+            ),
+          ),
+          step('1', 'Open this page in Safari and tap the Share icon.'),
+          step('2', 'Scroll down and tap "Add to Home Screen".'),
+          step('3', 'Tap "Add" to put Campy on your Home Screen. It works offline and updates automatically.'),
+        ],
+      ),
+    );
+  }
+
   String get _iosHint =>
-      'To install: tap the Share icon in Safari, then choose '
-      '"Add to Home Screen".';
+      'Tap "Download for iOS" to install the Campy Web App on your iPhone — '
+      'full-screen, offline cache, and automatic updates.';
 
   String _manualHint(String platform) {
     if (platform == 'android') {
@@ -368,8 +472,12 @@ class _InstallDialogState extends State<_InstallDialog> {
 
   String _blurb(String platform, bool canPrompt) {
     if (platform == 'ios') {
-      return 'You are browsing Campy on the web. Add it to your home screen '
-          'for one-tap, full-screen access.';
+      return 'Install Campy on your iPhone as a full-screen web app — same '
+          'account, offline cache, and automatic updates with no App Store wait.';
+    }
+    if (platform == 'android') {
+      return 'Download the Campy Android app for the fastest experience, '
+          'native notifications, and offline access.';
     }
     if (canPrompt) {
       return 'You are browsing Campy on the web. Install the app to put it '
