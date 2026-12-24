@@ -1132,6 +1132,12 @@ class _CampyHomeState extends State<CampyHome> with WidgetsBindingObserver {
         case 'p':
           _queueDeepLink(listingId: id);
           return;
+        case 'event':
+        case 'events':
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (mounted) unawaited(_openEventAd(id));
+          });
+          return;
         case 'wanted':
           _queueDeepLink(wantedId: id);
           return;

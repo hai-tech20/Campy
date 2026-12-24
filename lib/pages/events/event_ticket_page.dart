@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:qr_flutter/qr_flutter.dart';
+import 'package:share_plus/share_plus.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../../services/events_service.dart';
@@ -50,6 +51,27 @@ class _EventTicketPageState extends State<EventTicketPage> {
     }
   }
 
+  Future<void> _shareEvent() async {
+    final url =
+        'https://campy.skybuildtechnologies.com/event/${widget.ticket.eventId}';
+    try {
+      await SharePlus.instance.share(
+        ShareParams(
+          subject: widget.ticket.eventTitle,
+          text:
+              'Join me at ${widget.ticket.eventTitle}!\n'
+              'Get your ticket on Campy: $url',
+        ),
+      );
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Could not open the share sheet.')),
+        );
+      }
+    }
+  }
+
   void _openQr() {
     showDialog<void>(
       context: context,
@@ -63,6 +85,11 @@ class _EventTicketPageState extends State<EventTicketPage> {
       appBar: AppBar(
         title: const Text('Your ticket'),
         actions: [
+          IconButton(
+            tooltip: 'Share event so friends can buy tickets',
+            onPressed: _shareEvent,
+            icon: const Icon(Icons.share_outlined),
+          ),
           IconButton(
             tooltip: 'Download as PDF',
             onPressed: _downloading ? null : _download,
@@ -119,6 +146,16 @@ class _EventTicketPageState extends State<EventTicketPage> {
             ),
             icon: const Icon(Icons.download_rounded, size: 18),
             label: const Text('Download ticket as PDF'),
+          ),
+          const SizedBox(height: 10),
+          FilledButton.icon(
+            onPressed: _shareEvent,
+            style: FilledButton.styleFrom(
+              minimumSize: const Size.fromHeight(50),
+              backgroundColor: _orange,
+            ),
+            icon: const Icon(Icons.share_outlined, size: 18),
+            label: const Text('Share event for tickets'),
           ),
         ],
       ),

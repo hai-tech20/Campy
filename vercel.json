@@ -6,6 +6,10 @@
   "outputDirectory": "build/web",
   "rewrites": [
     {
+      "source": "/sitemap.xml",
+      "destination": "/api/sitemap"
+    },
+    {
       "source": "/.well-known/assetlinks.json",
       "destination": "/assetlinks.json"
     },
@@ -20,7 +24,7 @@
         {
           "type": "header",
           "key": "user-agent",
-          "value": "(?i).*(whatsapp|facebookexternalhit|facebot|twitterbot|telegrambot|linkedinbot|slackbot|discordbot|googlebot|bingbot|applebot|embedly|pinterest|outbrain|redditbot|skypeuripreview|vkshare|w3c_validator|whatsapp).*"
+          "value": "(?i).*(whatsapp|facebookexternalhit|facebot|twitterbot|telegrambot|linkedinbot|slackbot|discordbot|googlebot|bingbot|applebot|embedly|pinterest|outbrain|redditbot|skypeuripreview|vkshare|w3c_validator).*"
         }
       ],
       "destination": "/api/og"
@@ -32,7 +36,7 @@
         {
           "type": "header",
           "key": "user-agent",
-          "value": "(?i).*(whatsapp|facebookexternalhit|facebot|twitterbot|telegrambot|linkedinbot|slackbot|discordbot|googlebot|bingbot|applebot|embedly|pinterest|outbrain|redditbot|skypeuripreview|vkshare|w3c_validator|whatsapp).*"
+          "value": "(?i).*(whatsapp|facebookexternalhit|facebot|twitterbot|telegrambot|linkedinbot|slackbot|discordbot|googlebot|bingbot|applebot|embedly|pinterest|outbrain|redditbot|skypeuripreview|vkshare|w3c_validator).*"
         }
       ],
       "destination": "/api/og"
@@ -43,7 +47,7 @@
         {
           "type": "header",
           "key": "user-agent",
-          "value": "(?i).*(whatsapp|facebookexternalhit|facebot|twitterbot|telegrambot|linkedinbot|slackbot|discordbot|googlebot|bingbot|applebot|embedly|pinterest|outbrain|redditbot|skypeuripreview|vkshare|w3c_validator|whatsapp).*"
+          "value": "(?i).*(whatsapp|facebookexternalhit|facebot|twitterbot|telegrambot|linkedinbot|slackbot|discordbot|googlebot|bingbot|applebot|embedly|pinterest|outbrain|redditbot|skypeuripreview|vkshare|w3c_validator).*"
         }
       ],
       "destination": "/api/og?listing=:id"
@@ -54,10 +58,32 @@
         {
           "type": "header",
           "key": "user-agent",
-          "value": "(?i).*(whatsapp|facebookexternalhit|facebot|twitterbot|telegrambot|linkedinbot|slackbot|discordbot|googlebot|bingbot|applebot|embedly|pinterest|outbrain|redditbot|skypeuripreview|vkshare|w3c_validator|whatsapp).*"
+          "value": "(?i).*(whatsapp|facebookexternalhit|facebot|twitterbot|telegrambot|linkedinbot|slackbot|discordbot|googlebot|bingbot|applebot|embedly|pinterest|outbrain|redditbot|skypeuripreview|vkshare|w3c_validator).*"
         }
       ],
       "destination": "/api/og?listing=:id"
+    },
+    {
+      "source": "/event/:id",
+      "has": [
+        {
+          "type": "header",
+          "key": "user-agent",
+          "value": "(?i).*(whatsapp|facebookexternalhit|facebot|twitterbot|telegrambot|linkedinbot|slackbot|discordbot|googlebot|bingbot|applebot|embedly|pinterest|outbrain|redditbot|skypeuripreview|vkshare|w3c_validator).*"
+        }
+      ],
+      "destination": "/api/og?event=:id"
+    },
+    {
+      "source": "/events/:id",
+      "has": [
+        {
+          "type": "header",
+          "key": "user-agent",
+          "value": "(?i).*(whatsapp|facebookexternalhit|facebot|twitterbot|telegrambot|linkedinbot|slackbot|discordbot|googlebot|bingbot|applebot|embedly|pinterest|outbrain|redditbot|skypeuripreview|vkshare|w3c_validator).*"
+        }
+      ],
+      "destination": "/api/og?event=:id"
     },
     {
       "source": "/u/:id",
@@ -65,10 +91,87 @@
         {
           "type": "header",
           "key": "user-agent",
-          "value": "(?i).*(whatsapp|facebookexternalhit|facebot|twitterbot|telegrambot|linkedinbot|slackbot|discordbot|googlebot|bingbot|applebot|embedly|pinterest|outbrain|redditbot|skypeuripreview|vkshare|w3c_validator|whatsapp).*"
+          "value": "(?i).*(whatsapp|facebookexternalhit|facebot|twitterbot|telegrambot|linkedinbot|slackbot|discordbot|googlebot|bingbot|applebot|embedly|pinterest|outbrain|redditbot|skypeuripreview|vkshare|w3c_validator).*"
         }
       ],
       "destination": "/api/og?u=:id"
+    },
+    {
+      "source": "/marketplace",
+      "has": [
+        {
+          "type": "header",
+          "key": "user-agent",
+          "value": "(?i).*(whatsapp|facebookexternalhit|facebot|twitterbot|telegrambot|linkedinbot|slackbot|discordbot|googlebot|bingbot|applebot|embedly|pinterest|outbrain|redditbot|skypeuripreview|vkshare|w3c_validator).*"
+        }
+      ],
+      "destination": "/api/og?page=marketplace"
+    },
+    {
+      "source": "/wants",
+      "has": [
+        {
+          "type": "header",
+          "key": "user-agent",
+          "value": "(?i).*(whatsapp|facebookexternalhit|facebot|twitterbot|telegrambot|linkedinbot|slackbot|discordbot|googlebot|bingbot|applebot|embedly|pinterest|outbrain|redditbot|skypeuripreview|vkshare|w3c_validator).*"
+        }
+      ],
+      "destination": "/api/og?page=wants"
+    },
+    {
+      "source": "/gigs",
+      "has": [
+        {
+          "type": "header",
+          "key": "user-agent",
+          "value": "(?i).*(whatsapp|facebookexternalhit|facebot|twitterbot|telegrambot|linkedinbot|slackbot|discordbot|googlebot|bingbot|applebot|embedly|pinterest|outbrain|redditbot|skypeuripreview|vkshare|w3c_validator).*"
+        }
+      ],
+      "destination": "/api/og?page=gigs"
+    },
+    {
+      "source": "/events",
+      "has": [
+        {
+          "type": "header",
+          "key": "user-agent",
+          "value": "(?i).*(whatsapp|facebookexternalhit|facebot|twitterbot|telegrambot|linkedinbot|slackbot|discordbot|googlebot|bingbot|applebot|embedly|pinterest|outbrain|redditbot|skypeuripreview|vkshare|w3c_validator).*"
+        }
+      ],
+      "destination": "/api/og?page=events"
+    },
+    {
+      "source": "/download",
+      "has": [
+        {
+          "type": "header",
+          "key": "user-agent",
+          "value": "(?i).*(whatsapp|facebookexternalhit|facebot|twitterbot|telegrambot|linkedinbot|slackbot|discordbot|googlebot|bingbot|applebot|embedly|pinterest|outbrain|redditbot|skypeuripreview|vkshare|w3c_validator).*"
+        }
+      ],
+      "destination": "/api/og?page=download"
+    },
+    {
+      "source": "/privacy",
+      "has": [
+        {
+          "type": "header",
+          "key": "user-agent",
+          "value": "(?i).*(whatsapp|facebookexternalhit|facebot|twitterbot|telegrambot|linkedinbot|slackbot|discordbot|googlebot|bingbot|applebot|embedly|pinterest|outbrain|redditbot|skypeuripreview|vkshare|w3c_validator).*"
+        }
+      ],
+      "destination": "/api/og?page=privacy"
+    },
+    {
+      "source": "/terms",
+      "has": [
+        {
+          "type": "header",
+          "key": "user-agent",
+          "value": "(?i).*(whatsapp|facebookexternalhit|facebot|twitterbot|telegrambot|linkedinbot|slackbot|discordbot|googlebot|bingbot|applebot|embedly|pinterest|outbrain|redditbot|skypeuripreview|vkshare|w3c_validator).*"
+        }
+      ],
+      "destination": "/api/og?page=terms"
     },
     {
       "source": "/p/:id",
@@ -76,6 +179,14 @@
     },
     {
       "source": "/product/:id",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/event/:id",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/events/:id",
       "destination": "/index.html"
     },
     {

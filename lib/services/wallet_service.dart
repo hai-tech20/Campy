@@ -198,28 +198,31 @@ class WalletService {
     return [for (final row in rows) WalletTransaction.fromRow(row)];
   }
 
-  /// Asks ObPay for the latest status of each reserved wallet payment.
-  Future<void> reconcilePendingPayments() async {
-    for (final rpc in [
-      'wallet_pending_withdrawals',
-      'wallet_pending_deposits',
-    ]) {
-      final result = await client.rpc(rpc);
-      if (result is! List) {
-        throw FormatException('Could not read pending payments ($rpc).');
-      }
-
+  /// Asks ObPay in parallel for the latest status of each reserved wallet
+  /// payment. Returns true when at least one pending request was checked so
+  /// callers can refresh the balance in the background without blocking load.
+  Future<bool> reconcilePendingPayments() async {
+    final results = await Future.wait<dynamic>([
+      client.rpc('wallet_pending_withdrawals'),
+      client.rpc('wallet_pending_deposits'),
+    ]);
+    final references = <String>[];
+    for (final result in results) {
+      if (result is! List) continue;
       for (final item in result) {
-        if (item is! Map || item['external_reference'] is! String) {
-          throw const FormatException('Pending payment data is invalid.');
+        if (item is Map && item['external_reference'] is String) {
+          references.add(item['external_reference'] as String);
         }
+      }
+    }
+    if (references.isEmpty) return false;
+
+    await Future.wait(
+      references.map((reference) async {
         try {
           await client.functions.invoke(
             'obpay-gateway',
-            body: {
-              'action': 'status',
-              'externalReference': item['external_reference'],
-            },
+            body: {'action': 'status', 'externalReference': reference},
           );
         } on FunctionException catch (error) {
           debugPrint(
@@ -227,8 +230,25 @@ class WalletService {
             '(HTTP ${error.status}).',
           );
         }
-      }
-    }
+      }),
+    );
+    return true;
+  }
+
+  /// Marks the user's pending deposit request(s) as failed so they can
+  /// immediately start a fresh deposit after cancelling.
+  Future<bool> cancelPendingDeposit({String? reference}) async {
+    final result = await client.rpc(
+      'wallet_cancel_pending_deposit',
+      params: {'p_external_reference': reference},
+    );
+    return result == true;
+  }
+
+  /// Releases an unsubmitted withdrawal immediately (returns amount + fees).
+  Future<bool> cancelUnsubmittedWithdrawal() async {
+    final result = await client.rpc('wallet_release_unsubmitted_withdrawal');
+    return result == true;
   }
 
   /// The signed-in member's account card (creates the wallet on first call).

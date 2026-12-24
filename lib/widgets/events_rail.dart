@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:share_plus/share_plus.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../pages/events/event_detail_page.dart';
@@ -171,6 +172,42 @@ class _EventPosterCard extends StatelessWidget {
                 right: 12,
                 top: 12,
                 child: _pill('Sold out', color: const Color(0xFFB5317E)),
+              )
+            else
+              Positioned(
+                right: 8,
+                top: 8,
+                child: Material(
+                  color: Colors.black.withValues(alpha: 0.45),
+                  shape: const CircleBorder(),
+                  child: IconButton(
+                    tooltip: 'Share event tickets',
+                    visualDensity: VisualDensity.compact,
+                    constraints: const BoxConstraints.tightFor(
+                      width: 34,
+                      height: 34,
+                    ),
+                    padding: EdgeInsets.zero,
+                    onPressed: () {
+                      final url =
+                          'https://campy.skybuildtechnologies.com/event/${event.id}';
+                      SharePlus.instance.share(
+                        ShareParams(
+                          subject: event.title,
+                          text:
+                              '${event.title} · ${formatEventDate(event.startsAt)} · '
+                              'Tickets from ${formatUgx(event.ticketPriceUgx)}\n'
+                              'Get your ticket on Campy: $url',
+                        ),
+                      );
+                    },
+                    icon: const Icon(
+                      Icons.share_outlined,
+                      color: Colors.white,
+                      size: 18,
+                    ),
+                  ),
+                ),
               ),
             Positioned(
               left: 14,

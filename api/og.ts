@@ -1,11 +1,10 @@
-// Vercel Edge Function: server-rendered Open Graph tags for shared Campy links.
+// Vercel Edge Function: server-rendered Open Graph & SEO tags for Campy URLs.
 //
-// Campy's web build is a single-page Flutter bundle, so every URL used to
-// return the same static meta tags and WhatsApp/Telegram/Facebook previews all
-// showed the Campy logo. When a listing (or profile) link is opened by a link
-// crawler, this function looks the item up in Supabase and returns a tiny HTML
-// document whose Open Graph tags point at the real product photo, title and
-// price. Human visitors are bounced straight into the app.
+// Campy's web build is a single-page Flutter bundle. When a listing, event,
+// profile, or public feature route is opened by a link crawler (WhatsApp,
+// Telegram, Facebook, Twitter, Googlebot, etc.), this function returns a tiny
+// HTML document with unique title, description, canonical URL, and the real
+// product photo or event banner image. Human visitors are bounced into the app.
 
 export const config = {
   runtime: 'edge',
@@ -24,14 +23,80 @@ const SITE = 'https://campy.skybuildtechnologies.com';
 const STORAGE_BUCKET = 'campy-images';
 const FALLBACK_IMAGE = `${SITE}/icons/Icon-512.png`;
 
-const CRAWLER_IMAGE_PLACEHOLDER = FALLBACK_IMAGE;
-
 interface OgData {
   title: string;
   description: string;
   image: string;
   url: string;
+  type?: 'website' | 'product';
+  body?: string;
 }
+
+const STATIC_ROUTES: Record<string, OgData> = {
+  marketplace: {
+    title: 'Campy Marketplace — Buy, Sell & Rent on Campus',
+    description:
+      'Browse textbooks, electronics, fashion, food, rentals, tutoring and verified campus vendor shops at your university in Uganda.',
+    image: FALLBACK_IMAGE,
+    url: `${SITE}/marketplace`,
+    type: 'website',
+    body: 'Browse textbooks, tech, hostel essentials, food, rentals, and tutoring from students and verified campus vendors on Campy.',
+  },
+  wants: {
+    title: 'Campus Wants — Request Items & Services on Campy',
+    description:
+      'Post what you need on campus and connect with students or vendors who can help, fast and safely inside your university.',
+    image: FALLBACK_IMAGE,
+    url: `${SITE}/wants`,
+    type: 'website',
+    body: 'Looking for a textbook, charger, ride, or service? Post a Want on Campy and let your campus community respond.',
+  },
+  gigs: {
+    title: 'Campus Gigs — Student Jobs & Side Hustles on Campy',
+    description:
+      'Discover student gigs, tutoring, deliveries, design work and campus opportunities. Apply directly on Campy.',
+    image: FALLBACK_IMAGE,
+    url: `${SITE}/gigs`,
+    type: 'website',
+    body: 'Find flexible campus gigs and student jobs or post a gig to hire verified students at your university.',
+  },
+  events: {
+    title: 'Campus Events & Tickets — Campy',
+    description:
+      'Explore upcoming university parties, concerts, road trips, conferences and festivals. Buy QR-verified tickets securely on Campy.',
+    image: FALLBACK_IMAGE,
+    url: `${SITE}/events`,
+    type: 'website',
+    body: 'Discover upcoming campus events and buy digital QR tickets with MTN Mobile Money, Airtel Money, or your Campy wallet.',
+  },
+  download: {
+    title: 'Download Campy — Android App & iPhone Web App',
+    description:
+      'Get Campy on Android (.apk) or install the full-screen Campy Web App on iPhone (iOS) with offline caching and automatic updates.',
+    image: FALLBACK_IMAGE,
+    url: `${SITE}/download`,
+    type: 'website',
+    body: 'Download Campy for Android or install the Campy Web App on iOS directly from Safari with Add to Home Screen.',
+  },
+  privacy: {
+    title: 'Privacy Policy — Campy',
+    description:
+      'Read how Campy by SkyBuild Technologies collects, uses and protects your personal information and payment data.',
+    image: FALLBACK_IMAGE,
+    url: `${SITE}/privacy`,
+    type: 'website',
+    body: 'Privacy Policy for Campy — campus marketplace operated by SkyBuild Technologies in Kampala, Uganda.',
+  },
+  terms: {
+    title: 'Terms of Service — Campy',
+    description:
+      'Read the Terms of Service for buying, selling, renting, events, tickets, and wallet payments on Campy.',
+    image: FALLBACK_IMAGE,
+    url: `${SITE}/terms`,
+    type: 'website',
+    body: 'Terms of Service for Campy — campus marketplace operated by SkyBuild Technologies in Kampala, Uganda.',
+  },
+};
 
 function escapeHtml(value: string): string {
   return value
@@ -48,6 +113,20 @@ function storageUrl(path: string): string {
 
 function formatUgx(value: number): string {
   return value.toString().replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+}
+
+function formatEventDateShort(iso: string | null | undefined): string {
+  if (!iso) return '';
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return '';
+  return date.toLocaleString('en-UG', {
+    timeZone: 'Africa/Kampala',
+    day: 'numeric',
+    month: 'short',
+    year: 'numeric',
+    hour: 'numeric',
+    minute: '2-digit',
+  });
 }
 
 async function sb(path: string): Promise<any> {
@@ -77,7 +156,7 @@ async function listingOg(id: string): Promise<OgData | null> {
       )
     : [];
   const firstPath = photos.find((p: any) => p?.storage_path)?.storage_path;
-  const image = firstPath ? storageUrl(firstPath) : CRAWLER_IMAGE_PLACEHOLDER;
+  const image = firstPath ? storageUrl(firstPath) : FALLBACK_IMAGE;
 
   let sellerName = 'Campus member';
   if (listing.seller_id) {
@@ -108,6 +187,49 @@ async function listingOg(id: string): Promise<OgData | null> {
     description,
     image,
     url: `${SITE}/p/${encodeURIComponent(id)}`,
+    type: 'product',
+    body: description,
+  };
+}
+
+async function eventOg(id: string): Promise<OgData | null> {
+  const rows = await sb(
+    `events?id=eq.${encodeURIComponent(id)}` +
+      '&select=title,description,event_type,location,pickup_location,starts_at,' +
+      'poster_path,ticket_price_ugx,early_bird_price_ugx,early_bird_until,' +
+      'couples_price_ugx,host_id&limit=1',
+  );
+  const event = Array.isArray(rows) ? rows[0] : null;
+  if (!event) return null;
+
+  const image = event.poster_path
+    ? storageUrl(String(event.poster_path))
+    : FALLBACK_IMAGE;
+
+  const priceNum = Number(event.ticket_price_ugx) || 0;
+  const priceLabel = priceNum > 0 ? `UGX ${formatUgx(priceNum)}` : 'Free entry';
+  const when = formatEventDateShort(event.starts_at);
+  const where = event.location || event.pickup_location || '';
+  const summaryParts = [
+    when,
+    where,
+    `Tickets from ${priceLabel}`,
+  ].filter(Boolean);
+  const title = `${event.title} — Tickets (${priceLabel})`;
+  const description = [
+    summaryParts.join(' · '),
+    event.description ? String(event.description) : 'Buy your QR ticket on Campy.',
+  ]
+    .join('. ')
+    .slice(0, 200);
+
+  return {
+    title,
+    description,
+    image,
+    url: `${SITE}/event/${encodeURIComponent(id)}`,
+    type: 'website',
+    body: description,
   };
 }
 
@@ -127,13 +249,15 @@ async function profileOg(id: string): Promise<OgData | null> {
     ? listings[0].listing_photos
     : [];
   const firstPath = photos.find((p: any) => p?.storage_path)?.storage_path;
-  const image = firstPath ? storageUrl(firstPath) : CRAWLER_IMAGE_PLACEHOLDER;
+  const image = firstPath ? storageUrl(firstPath) : FALLBACK_IMAGE;
 
   return {
     title: `${name} on Campy`,
     description: `See what ${name} is selling on Campy — the campus marketplace for university students.`,
     image,
     url: `${SITE}/u/${encodeURIComponent(id)}`,
+    type: 'website',
+    body: `Browse listings and campus store items from ${name} on Campy.`,
   };
 }
 
@@ -142,6 +266,8 @@ function renderHtml(data: OgData): string {
   const description = escapeHtml(data.description);
   const image = escapeHtml(data.image);
   const url = escapeHtml(data.url);
+  const ogType = data.type ?? 'website';
+  const bodyText = escapeHtml(data.body ?? data.description);
   return `<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -149,8 +275,9 @@ function renderHtml(data: OgData): string {
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>${title}</title>
 <meta name="description" content="${description}">
+<meta name="robots" content="index, follow, max-image-preview:large">
 <link rel="canonical" href="${url}">
-<meta property="og:type" content="product">
+<meta property="og:type" content="${ogType}">
 <meta property="og:site_name" content="Campy">
 <meta property="og:title" content="${title}">
 <meta property="og:description" content="${description}">
@@ -165,7 +292,9 @@ function renderHtml(data: OgData): string {
 <script>location.replace(${JSON.stringify(data.url)});</script>
 </head>
 <body>
-<p>Opening Campy… <a href="${url}">${title}</a></p>
+<h1>${title}</h1>
+<p>${bodyText}</p>
+<p><a href="${url}">Open on Campy</a></p>
 </body>
 </html>`;
 }
@@ -173,14 +302,20 @@ function renderHtml(data: OgData): string {
 export default async function handler(request: Request) {
   const { searchParams } = new URL(request.url);
   const listingId = searchParams.get('listing');
+  const eventId = searchParams.get('event');
   const profileId = searchParams.get('u');
+  const pageKey = searchParams.get('page')?.toLowerCase();
 
   let data: OgData | null = null;
   try {
     if (listingId) {
       data = await listingOg(listingId);
+    } else if (eventId) {
+      data = await eventOg(eventId);
     } else if (profileId) {
       data = await profileOg(profileId);
+    } else if (pageKey && STATIC_ROUTES[pageKey]) {
+      data = STATIC_ROUTES[pageKey];
     }
   } catch {
     data = null;

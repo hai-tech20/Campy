@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:mobile_scanner/mobile_scanner.dart';
@@ -45,18 +47,33 @@ class _WalletPageState extends State<WalletPage> {
   WalletService get _wallet => WalletService(client: widget.client);
 
   Future<_WalletData> _load() async {
+    // Load the balance and ledger in parallel immediately — never block the
+    // wallet screen waiting on ObPay status polling. Reconcile any pending
+    // payments in the background and refresh quietly if any existed.
+    final accountFuture = _wallet.account();
+    final transactionsFuture = _wallet.transactions();
+    final data = _WalletData(
+      account: await accountFuture,
+      transactions: await transactionsFuture,
+    );
+    unawaited(_reconcileInBackground());
+    return data;
+  }
+
+  Future<void> _reconcileInBackground() async {
     try {
-      await _wallet.reconcilePendingPayments();
+      final checked = await _wallet.reconcilePendingPayments();
+      if (checked && mounted) {
+        final refreshed = _WalletData(
+          account: await _wallet.account(),
+          transactions: await _wallet.transactions(),
+        );
+        if (mounted) setState(() => _data = Future.value(refreshed));
+      }
     } catch (error, stackTrace) {
       debugPrint('Wallet payment status reconciliation failed: $error');
       debugPrintStack(stackTrace: stackTrace);
     }
-    final account = _wallet.account();
-    final transactions = _wallet.transactions();
-    return _WalletData(
-      account: await account,
-      transactions: await transactions,
-    );
   }
 
   Future<void> _refresh() async {
@@ -530,22 +547,27 @@ class _MomoMovementPageState extends State<_MomoMovementPage> {
   final _phone = TextEditingController();
   MomoNetwork? _network;
   bool _busy = false;
+  bool _cancelling = false;
   String? _error;
   String? _pendingReference;
   WithdrawalQuote? _quote;
   int? _quotedAmount;
+  Timer? _quoteDebounce;
+  int _attemptId = 0;
 
   bool get _deposit => widget.kind == _MomoKind.deposit;
 
   @override
   void dispose() {
+    _quoteDebounce?.cancel();
     _amount.dispose();
     _phone.dispose();
     super.dispose();
   }
 
-  Future<void> _refreshQuote() async {
+  void _refreshQuote() {
     if (_deposit) return;
+    _quoteDebounce?.cancel();
     final amount = int.tryParse(_amount.text.replaceAll(RegExp(r'\D'), ''));
     if (amount == null || amount < WalletService.minWithdrawalUgx) {
       setState(() {
@@ -558,11 +580,53 @@ class _MomoMovementPageState extends State<_MomoMovementPage> {
       _quote = WithdrawalQuote.fallback(amount);
       _quotedAmount = amount;
     });
-    final live = await WalletService(
-      client: widget.client,
-    ).quoteWithdrawal(amount);
-    if (!mounted || _quotedAmount != amount) return;
-    setState(() => _quote = live);
+    _quoteDebounce = Timer(const Duration(milliseconds: 300), () async {
+      final live = await WalletService(
+        client: widget.client,
+      ).quoteWithdrawal(amount);
+      if (!mounted || _quotedAmount != amount) return;
+      setState(() => _quote = live);
+    });
+  }
+
+  Future<void> _cancelTransaction() async {
+    if (!_busy || _cancelling) return;
+    final activeRef = _pendingReference;
+    // Invalidate the in-flight charge attempt so any late response is ignored.
+    _attemptId++;
+    setState(() => _cancelling = true);
+    try {
+      final service = WalletService(client: widget.client);
+      if (_deposit) {
+        await service.cancelPendingDeposit(reference: activeRef);
+        if (!mounted) return;
+        setState(() {
+          _busy = false;
+          _cancelling = false;
+          _pendingReference = null;
+          _error = 'Deposit cancelled. You can start a new deposit anytime.';
+        });
+      } else {
+        final refunded = await service.cancelUnsubmittedWithdrawal();
+        if (!mounted) return;
+        setState(() {
+          _busy = false;
+          _cancelling = false;
+          _pendingReference = null;
+          _error = refunded
+              ? 'Withdrawal cancelled and your balance was returned. You can try again.'
+              : 'Cancelled waiting. If ObPay rejects the payout, your wallet will be refunded automatically.';
+        });
+      }
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        _busy = false;
+        _cancelling = false;
+        _pendingReference = null;
+        _error = 'Transaction cancelled. You can try again.';
+      });
+    }
   }
 
   MomoNetwork get _resolved {
@@ -593,8 +657,10 @@ class _MomoMovementPageState extends State<_MomoMovementPage> {
       return;
     }
     final network = _resolved;
+    final attempt = ++_attemptId;
     setState(() {
       _busy = true;
+      _cancelling = false;
       _error = null;
     });
     try {
@@ -607,7 +673,7 @@ class _MomoMovementPageState extends State<_MomoMovementPage> {
         );
       } else {
         final quote = await service.quoteWithdrawal(amount);
-        if (!mounted) return;
+        if (!mounted || attempt != _attemptId) return;
         setState(() {
           _quote = quote;
           _quotedAmount = amount;
@@ -625,8 +691,8 @@ class _MomoMovementPageState extends State<_MomoMovementPage> {
           purpose: 'Withdraw to ${momoNetworkLabel(network)}',
           amountUgx: quote.totalDebitUgx,
         );
-        if (pin == null) {
-          if (mounted) setState(() => _busy = false);
+        if (pin == null || attempt != _attemptId) {
+          if (mounted && attempt == _attemptId) setState(() => _busy = false);
           return;
         }
         await service.withdraw(
@@ -637,9 +703,9 @@ class _MomoMovementPageState extends State<_MomoMovementPage> {
           providerFeeUgx: quote.providerFeeUgx,
         );
       }
-      if (mounted) Navigator.of(context).pop(true);
+      if (mounted && attempt == _attemptId) Navigator.of(context).pop(true);
     } on PaymentPendingException catch (error) {
-      if (mounted) {
+      if (mounted && attempt == _attemptId) {
         setState(() {
           _busy = false;
           _pendingReference = error.reference;
@@ -647,14 +713,14 @@ class _MomoMovementPageState extends State<_MomoMovementPage> {
         });
       }
     } on PaymentDeclinedException catch (error) {
-      if (mounted) {
+      if (mounted && attempt == _attemptId) {
         setState(() {
           _busy = false;
           _error = error.message;
         });
       }
     } on PostgrestException catch (error) {
-      if (mounted) {
+      if (mounted && attempt == _attemptId) {
         setState(() {
           _busy = false;
           _error = _friendlyWalletError(
@@ -666,7 +732,7 @@ class _MomoMovementPageState extends State<_MomoMovementPage> {
         });
       }
     } catch (error) {
-      if (mounted) {
+      if (mounted && attempt == _attemptId) {
         setState(() {
           _busy = false;
           _error = userFacingError(
@@ -873,6 +939,25 @@ class _MomoMovementPageState extends State<_MomoMovementPage> {
                         : (_deposit ? 'Deposit' : 'Withdraw'),
                   ),
           ),
+          if (_busy) ...[
+            const SizedBox(height: 10),
+            OutlinedButton.icon(
+              onPressed: _cancelling ? null : _cancelTransaction,
+              style: OutlinedButton.styleFrom(
+                foregroundColor: Theme.of(context).colorScheme.error,
+                side: BorderSide(color: Theme.of(context).colorScheme.error),
+                minimumSize: const Size.fromHeight(48),
+              ),
+              icon: _cancelling
+                  ? const SizedBox(
+                      width: 16,
+                      height: 16,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    )
+                  : const Icon(Icons.close_rounded),
+              label: Text(_cancelling ? 'Cancelling…' : 'Cancel'),
+            ),
+          ],
         ],
       ),
     );

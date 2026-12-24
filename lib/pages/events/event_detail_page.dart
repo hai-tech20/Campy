@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:share_plus/share_plus.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../../services/event_offline_cache.dart';
@@ -501,6 +502,27 @@ class _EventDetailPageState extends State<EventDetailPage> {
     );
   }
 
+  Future<void> _shareEvent() async {
+    final url = 'https://campy.skybuildtechnologies.com/event/${_event.id}';
+    final details = [
+      _event.title,
+      formatEventDate(_event.startsAt),
+      if (_event.location != null && _event.location!.isNotEmpty)
+        _event.location!,
+      'Tickets from ${formatUgx(_event.ticketPriceUgx)}',
+    ].join(' · ');
+    try {
+      await SharePlus.instance.share(
+        ShareParams(
+          subject: _event.title,
+          text: '$details\nGet your ticket on Campy: $url',
+        ),
+      );
+    } catch (_) {
+      if (mounted) _message('Could not open the share sheet.', error: true);
+    }
+  }
+
   Widget _posterAppBar(BuildContext context) {
     final url = _posterUrl;
     return SliverAppBar(
@@ -508,6 +530,14 @@ class _EventDetailPageState extends State<EventDetailPage> {
       pinned: true,
       backgroundColor: _navy,
       foregroundColor: Colors.white,
+      actions: [
+        IconButton(
+          tooltip: 'Share event & tickets',
+          onPressed: _shareEvent,
+          icon: const Icon(Icons.share_outlined),
+        ),
+        const SizedBox(width: 4),
+      ],
       flexibleSpace: FlexibleSpaceBar(
         background: Stack(
           fit: StackFit.expand,
