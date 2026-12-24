@@ -188,6 +188,7 @@ class OfflineCacheKeys {
   static const String notifications = 'campy_cache_notifications';
   static const String tickets = 'campy_cache_tickets';
   static const String upcomingEvents = 'campy_cache_upcoming_events';
+  static const String myProfile = 'campy_profile_me';
   static String accountTypeFor(String userId) =>
       'campy_cache_account_type_$userId';
 }

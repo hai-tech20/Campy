@@ -856,6 +856,18 @@ class _CampyHomeState extends State<CampyHome> with WidgetsBindingObserver {
     if (client != null && userId != null) {
       _subscribeToNotifications(userId);
       unawaited(CampyPush.syncToken(userId));
+      final cachedProfile = OfflineCache.readMap(OfflineCacheKeys.myProfile);
+      if (cachedProfile != null && mounted) {
+        setState(() {
+          _myName = cachedProfile['name'] as String?;
+          _myUsername = cachedProfile['username'] as String?;
+          _myUniversityName =
+              (cachedProfile['university_name'] as String?) ?? '';
+          _myPhotoPath = cachedProfile['photo_path'] as String?;
+          _myAccountType = cachedProfile['account_type'] as String?;
+          _myVerified = cachedProfile['is_verified'] as bool? ?? false;
+        });
+      }
       unawaited(_loadMyCampus());
       unawaited(_loadMyListings());
       unawaited(_rememberAccount());
@@ -932,6 +944,7 @@ class _CampyHomeState extends State<CampyHome> with WidgetsBindingObserver {
           _myListings = const [];
           _selectedTab = 0;
         });
+        unawaited(OfflineCache.remove(OfflineCacheKeys.myProfile));
         // The feed stays browsable after signing out; reload it as a guest.
         unawaited(_loadListings());
         unawaited(_loadWantedPosts());
@@ -939,6 +952,18 @@ class _CampyHomeState extends State<CampyHome> with WidgetsBindingObserver {
         _subscribeToNotifications(nextUserId);
         unawaited(CampyPush.syncToken(nextUserId));
         unawaited(_loadListings());
+        final cachedProfile = OfflineCache.readMap(OfflineCacheKeys.myProfile);
+        if (cachedProfile != null && mounted) {
+          setState(() {
+            _myName = cachedProfile['name'] as String?;
+            _myUsername = cachedProfile['username'] as String?;
+            _myUniversityName =
+                (cachedProfile['university_name'] as String?) ?? '';
+            _myPhotoPath = cachedProfile['photo_path'] as String?;
+            _myAccountType = cachedProfile['account_type'] as String?;
+            _myVerified = cachedProfile['is_verified'] as bool? ?? false;
+          });
+        }
         unawaited(_loadMyCampus());
         unawaited(_loadMyListings());
         unawaited(_rememberAccount());
@@ -1751,6 +1776,16 @@ class _CampyHomeState extends State<CampyHome> with WidgetsBindingObserver {
             ? LatLng(latitude, longitude)
             : null;
       });
+      unawaited(
+        OfflineCache.put(OfflineCacheKeys.myProfile, {
+          'name': displayName,
+          'username': username,
+          'university_name': name,
+          'photo_path': photoPath,
+          'account_type': accountType,
+          'is_verified': profile?['is_verified'] as bool? ?? false,
+        }),
+      );
     } on PostgrestException {
       // Campus info is best-effort; forms fall back to text entry.
     } catch (_) {
