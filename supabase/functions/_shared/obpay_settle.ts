@@ -2,8 +2,12 @@
 // Every fulfillment must be backed by a live GET /transactions/{reference}
 // reply whose reference, type, currency and amount match our stored record.
 
+// Plain UUID (product/ticket/ad payments) or prefixed wallet references:
+//   CAMPY-DP-<uuid>  — wallet deposit
+//   CAMPY-WD-<uuid>  — wallet withdrawal
+//   CAMPY-PLATFORM-<uuid> — platform payout
 const UUID_RE =
-  /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+  /^(?:CAMPY-[A-Z]+-)?[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
 export const isRecord = (value: unknown): value is Record<string, unknown> =>
   value !== null && typeof value === "object" && !Array.isArray(value);
